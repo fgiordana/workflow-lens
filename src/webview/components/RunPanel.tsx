@@ -1,0 +1,270 @@
+import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
+import { totalTokens } from '../../shared/protocol';
+import { fmtClock, fmtDuration, fmtTokens } from '../../shared/format';
+import { ResultView } from '../markdown';
+import { post, type UiState } from '../vscode';
+import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
+
+const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
+
+export function RunPanel(props: {
+  run: RunView;
+  now: number;
+  ui: UiState;
+  requests: ControlRequestState[];
+  bridge: BridgeInfo;
+  onUi: (p: Partial<UiState>) => void;
+  onSelectAgent: (key: string | null) => void;
+}) {
+  const { run: r, now, ui } = props;
+  const end = r.endedAt ?? (isActive(r) ? now : r.lastActivity ?? now);
+  const elapsed = r.startedAt ? fmtDuration(end - r.startedAt) : '–';
+  const tok = r.totals.tokens;
+  const running = r.agents.filter((a) => a.status === 'running').length;
+  const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
+  const hasResult = r.result !== undefined || !!r.error;
+  return (
+    <section class="run">
+      <header class="run-header">
+        <div class="run-title-row">
+          <h1>{r.name}</h1>
+          <StatusPill status={r.status} />
+          {r.launches > 1 && <span class="chip" title="The run was relaunched (resumed) this many times">{r.launches} launches</span>}
+        </div>
+        {r.description && <p class="run-desc">{r.description}</p>}
+        <div class="run-ids">
+          <button class="link mono" title="Copy run ID" onClick={() => post({ type: 'copy', text: r.runId })}>
+            <Icon name="copy" /> {r.runId}
+          </button>
+          <span class="muted">session {r.sessionId.slice(0, 8)}</span>
+          {r.startedAt && <span class="muted">started {fmtClock(r.startedAt)}</span>}
+          {r.status === 'stalled' && r.lastActivity && <span class="tone-warn">no activity for {fmtDuration(now - r.lastActivity)}</span>}
+        </div>
+        <div class="stats">
+          <Stat label="Elapsed" value={elapsed} sub={r.endedAt ? 'final' : undefined} />
+          <Stat label="Agents" value={`${r.totals.agentsDone}/${r.totals.agentsTotal}`} sub={running ? `${running} running` : undefined} />
+          <Stat label="Tool calls" value={String(r.totals.toolCalls)} />
+          <Stat label="Output tokens" value={fmtTokens(tok.output)} sub={tok.thinking ? `${fmtTokens(tok.thinking)} thinking` : undefined} />
+          <Stat label="Total tokens" value={fmtTokens(totalTokens(tok))} sub={`${fmtTokens(tok.cacheRead)} cached`} title="input + cache read + cache write + output" />
+        </div>
+        <div class="actions">
+          <button class="btn danger" disabled={!isActive(r)} onClick={() => post({ type: 'action', runId: r.runId, action: 'stop' })} title="Ask Claude to stop this workflow (TaskStop)">
+            <Icon name="debug-stop" /> Stop
+          </button>
+          <button class="btn primary" disabled={isActive(r) || !r.scriptPath} onClick={() => post({ type: 'action', runId: r.runId, action: 'resume' })} title="Relaunch reusing cached agent results">
+            <Icon name="debug-continue" /> Resume
+          </button>
+          <button class="btn" disabled={!r.scriptPath} onClick={() => post({ type: 'action', runId: r.runId, action: 'restart' })} title="Relaunch from scratch">
+            <Icon name="debug-restart" /> Restart
+          </button>
+          <span class="sep" />
+          <button class="btn ghost" disabled={!r.scriptPath} onClick={() => post({ type: 'openScript', runId: r.runId })}>
+            <Icon name="file-code" /> <span class="btn-label">Script</span>
+          </button>
+          <button class="btn ghost" onClick={() => post({ type: 'openJournal', runId: r.runId })}>
+            <Icon name="list-flat" /> <span class="btn-label">Journal</span>
+          </button>
+          <button class="btn ghost" onClick={() => post({ type: 'revealRun', runId: r.runId })}>
+            <Icon name="folder-opened" /> <span class="btn-label">Folder</span>
+          </button>
+          <span class="grow" />
+          <BridgeBadge bridge={props.bridge} />
+        </div>
+        {reqs.map((q) => (
+          <RequestBanner req={q} />
+        ))}
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button role="tab" aria-selected={ui.tab === 'timeline'} class={ui.tab === 'timeline' ? 'on' : ''} onClick={() => props.onUi({ tab: 'timeline' })}>
+          <Icon name="graph-line" /> Timeline
+        </button>
+        <button role="tab" aria-selected={ui.tab === 'logs'} class={ui.tab === 'logs' ? 'on' : ''} onClick={() => props.onUi({ tab: 'logs' })}>
+          <Icon name="output" /> Logs <span class="count">{r.logs.length}</span>
+        </button>
+        <button role="tab" aria-selected={ui.tab === 'result'} class={ui.tab === 'result' ? 'on' : ''} onClick={() => props.onUi({ tab: 'result' })}>
+          <Icon name={r.error ? 'error' : 'output'} /> Result {hasResult && <span class={`count ${r.error ? 'tone-bg-err' : ''}`}>{r.error ? '!' : '1'}</span>}
+        </button>
+      </nav>
+
+      <div class="tab-body">
+        {ui.tab === 'timeline' && <Timeline run={r} now={now} selected={ui.agentKey ?? null} onSelect={props.onSelectAgent} />}
+        {ui.tab === 'logs' &&
+          (r.logs.length ? (
+            <ol class="logs">
+              {r.logs.map((l) => (
+                <li>{l}</li>
+              ))}
+            </ol>
+          ) : (
+            <Empty icon="output" title="No log messages yet">
+              Messages from the script's <code>log()</code> calls appear here when Claude Code writes the run's final state.
+            </Empty>
+          ))}
+        {ui.tab === 'result' &&
+          (hasResult ? (
+            <div class="result">
+              {r.error && <pre class="error-block">{r.error}</pre>}
+              {r.result !== undefined && r.result !== null && <ResultView value={r.result} />}
+            </div>
+          ) : (
+            <Empty icon="hourglass" title={isActive(r) ? 'Still running' : 'No result'}>
+              The workflow's return value is shown here once it finishes.
+            </Empty>
+          ))}
+      </div>
+    </section>
+  );
+}
+
+function BridgeBadge({ bridge }: { bridge: BridgeInfo }) {
+  return bridge.installed ? (
+    <span class="bridge ok" title={`Hook bridge installed (${bridge.detail}). Actions are sent to Claude directly.`}>
+      <Icon name="plug" /> Bridge
+    </span>
+  ) : (
+    <button class="bridge off" title={`${bridge.detail}. Actions open the Claude chat with the request prefilled. Click for setup.`} onClick={() => post({ type: 'openBridgeDocs' })}>
+      <Icon name="debug-disconnect" /> Bridge off
+    </button>
+  );
+}
+
+const REQ_TEXT: Record<ControlRequestState['state'], string> = {
+  queued: 'sent, waiting for the hook bridge…',
+  delivered: 'delivered — Claude is handling it…',
+  done: 'done',
+  failed: 'failed',
+  timeout: 'no response',
+  fallback: 'opened in the Claude chat — press Enter there to send',
+};
+
+function RequestBanner({ req }: { req: ControlRequestState }) {
+  const tone = req.state === 'done' ? 'ok' : req.state === 'failed' ? 'err' : req.state === 'fallback' ? 'warn' : 'run';
+  const icon = req.state === 'done' ? 'pass' : req.state === 'failed' ? 'error' : req.state === 'fallback' ? 'comment-discussion' : 'loading~spin';
+  return (
+    <div class={`banner tone-${tone}`}>
+      <Icon name={icon} />
+      <strong>{req.action[0].toUpperCase() + req.action.slice(1)}</strong>
+      <span>{REQ_TEXT[req.state]}</span>
+      {req.note && <span class="muted">— {req.note}</span>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ timeline
+
+function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: number; selected: string | null; onSelect: (k: string | null) => void }) {
+  if (!r.agents.length) return <Empty icon="loading~spin" title="Waiting for the first agent…" />;
+  const live = r.agents.filter((a) => !a.cached);
+  const t0 = r.startedAt ?? Math.min(...live.map((a) => a.startedAt ?? now));
+  const t1 = Math.max(r.endedAt ?? 0, isActive(r) ? now : 0, ...live.map((a) => a.endedAt ?? a.lastActivity ?? 0), t0 + 60_000);
+  const span = t1 - t0;
+  const ticks = makeTicks(span, selected ? 3 : 6);
+  const phases = r.phases.length ? r.phases : [{ index: 1, title: '' }];
+  const groups = phases
+    .map((p) => ({ phase: p, agents: r.agents.filter((a) => a.phase === p.title || (!p.title && !a.phase)) }))
+    .concat([{ phase: { index: 99, title: 'Other' }, agents: r.agents.filter((a) => a.phase && !phases.some((p) => p.title === a.phase)) }]);
+  return (
+    <div class="timeline">
+      <div class="tl-head">
+        <div class="tl-cols">
+          <span>Agent</span>
+          <span class="num">Time</span>
+          <span class="num">Tools</span>
+          <span class="num">Out</span>
+        </div>
+        <div class="tl-axis">
+          {ticks.slice(1).map((t) => (
+            <span class="tick" style={{ left: `${(t / span) * 100}%` }}>
+              {fmtDuration(t)}
+            </span>
+          ))}
+        </div>
+      </div>
+      {groups.map(({ phase, agents }) => {
+        if (!agents.length && phase.index === 99) return null;
+        const done = agents.filter((a) => a.status === 'done' || a.status === 'cached').length;
+        return (
+          <div class="tl-group">
+            {phase.title && (
+              <div class="tl-phase">
+                <span class="tl-phase-title">{phase.title}</span>
+                {phase.detail && <span class="muted">{phase.detail}</span>}
+                <span class="grow" />
+                <span class="muted num">
+                  {done}/{agents.length || '–'}
+                </span>
+              </div>
+            )}
+            {!agents.length && <div class="tl-row pending muted">Not started</div>}
+            {agents.map((a) => (
+              <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+            ))}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: number; active: boolean; selected: boolean; onClick: () => void }) {
+  const { agent: a, t0, span, now } = props;
+  const s = AGENT_STATUS[a.status];
+  if (a.cached) {
+    const ran = a.startedAt && a.endedAt ? fmtDuration(a.endedAt - a.startedAt) : '';
+    return (
+      <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+        <div class="tl-cols">
+          <span class="tl-label">
+            <AgentIcon status={a.status} />
+            <span class="ellipsis">{a.label}</span>
+          </span>
+          <span class="num muted" title="Run time in the earlier launch">{ran || '–'}</span>
+          <span class="num">{a.toolCalls || '–'}</span>
+          <span class="num">{a.tokens.output ? fmtTokens(a.tokens.output) : '–'}</span>
+        </div>
+        <div class="tl-track" title={`${a.label} — result reused from an earlier launch`}>
+          <span class="cached-tag"><Icon name="history" /> cached from an earlier launch{ran ? ` · ran ${ran}` : ''}</span>
+        </div>
+      </div>
+    );
+  }
+  const start = a.startedAt ?? now;
+  const end = a.status === 'running' ? now : a.endedAt ?? a.lastActivity ?? start;
+  const left = Math.max(0, ((start - t0) / span) * 100);
+  const width = Math.max(0.6, ((end - start) / span) * 100);
+  const quiet = a.status === 'running' && a.lastActivity ? now - a.lastActivity : 0;
+  return (
+    <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+      <div class="tl-cols">
+        <span class="tl-label">
+          <AgentIcon status={a.status} />
+          <span class="ellipsis">{a.label}</span>
+        </span>
+        <span class="num">{a.startedAt ? fmtDuration(end - start) : '–'}</span>
+        <span class="num">{a.toolCalls || '–'}</span>
+        <span class="num">{a.tokens.output ? fmtTokens(a.tokens.output) : '–'}</span>
+      </div>
+      <div class="tl-track" title={`${a.label} — ${s.label}${a.lastAction ? `\n${a.lastAction}` : ''}`}>
+        <span class={`bar tone-bg-${s.tone} ${a.status === 'running' ? 'live' : ''} ${a.cached ? 'cached' : ''}`} style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%` }} />
+        {a.status === 'running' && (a.lastAction || quiet > 120_000) && (
+          <span
+            class={`tl-now-label ${left + width > 62 ? 'inside' : ''}`}
+            style={left + width > 62 ? { right: `${Math.max(0, 100 - left - Math.min(width, 100 - left))}%` } : { left: `${left + width}%` }}
+          >
+            {quiet > 120_000 ? `quiet ${fmtDuration(quiet)} · ` : ''}
+            {a.lastAction ?? ''}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function makeTicks(span: number, max: number): number[] {
+  const steps = [10e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3, 14400e3];
+  const step = steps.find((s) => span / s <= max) ?? 28800e3;
+  const out: number[] = [];
+  for (let t = 0; t <= span; t += step) out.push(t);
+  return out;
+}
