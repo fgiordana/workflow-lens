@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Workflow Lens · preview</title>
+<!-- Preview harness: renders the real webview bundle with fixture data (npm run preview:fixture)
+     and VS Code "Dark Modern" / "Light Modern" theme variables. Query params:
+     ?run=<runId>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens
+     &theme=dark|light&filter=all|active|finished&empty=1 -->
+<link rel="stylesheet" href="../dist/media/codicon.css">
+<link rel="stylesheet" href="../dist/webview.css">
+<style>
+  body.dark {
+    --vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", sans-serif; --vscode-font-size: 13px;
+    --vscode-editor-font-family: Menlo, Monaco, "Courier New", monospace;
+    --vscode-foreground: #cccccc; --vscode-descriptionForeground: #9d9d9d; --vscode-editor-background: #1f1f1f;
+    --vscode-sideBar-background: #181818; --vscode-editorWidget-background: #202020; --vscode-panel-border: #2b2b2b;
+    --vscode-focusBorder: #0078d4; --vscode-list-hoverBackground: #2a2d2e; --vscode-list-activeSelectionBackground: #04395e;
+    --vscode-list-activeSelectionForeground: #ffffff; --vscode-list-inactiveSelectionBackground: #37373d;
+    --vscode-button-background: #0078d4; --vscode-button-foreground: #ffffff; --vscode-button-hoverBackground: #026ec1;
+    --vscode-button-secondaryBackground: #313131; --vscode-button-secondaryForeground: #cccccc; --vscode-button-secondaryHoverBackground: #3c3c3c;
+    --vscode-button-border: #ffffff12; --vscode-input-background: #313131; --vscode-input-foreground: #cccccc; --vscode-input-border: #3c3c3c;
+    --vscode-badge-background: #616161; --vscode-badge-foreground: #f8f8f8; --vscode-textLink-foreground: #4daafc;
+    --vscode-textCodeBlock-background: #2b2b2b; --vscode-charts-blue: #3794ff; --vscode-charts-green: #89d185;
+    --vscode-charts-red: #f14c4c; --vscode-charts-yellow: #cca700; --vscode-icon-foreground: #cccccc;
+    --vscode-symbolIcon-propertyForeground: #9cdcfe;
+  }
+  body.light {
+    --vscode-font-family: -apple-system, BlinkMacSystemFont, "Segoe WPC", "Segoe UI", sans-serif; --vscode-font-size: 13px;
+    --vscode-editor-font-family: Menlo, Monaco, "Courier New", monospace;
+    --vscode-foreground: #3b3b3b; --vscode-descriptionForeground: #6f6f6f; --vscode-editor-background: #ffffff;
+    --vscode-sideBar-background: #f8f8f8; --vscode-editorWidget-background: #f8f8f8; --vscode-panel-border: #e5e5e5;
+    --vscode-focusBorder: #005fb8; --vscode-list-hoverBackground: #f2f2f2; --vscode-list-activeSelectionBackground: #e8e8e8;
+    --vscode-list-activeSelectionForeground: #000000; --vscode-list-inactiveSelectionBackground: #e4e6f1;
+    --vscode-button-background: #005fb8; --vscode-button-foreground: #ffffff; --vscode-button-hoverBackground: #0258a8;
+    --vscode-button-secondaryBackground: #e5e5e5; --vscode-button-secondaryForeground: #3b3b3b; --vscode-button-secondaryHoverBackground: #cccccc;
+    --vscode-button-border: #0000001a; --vscode-input-background: #ffffff; --vscode-input-foreground: #3b3b3b; --vscode-input-border: #cecece;
+    --vscode-badge-background: #cccccc; --vscode-badge-foreground: #3b3b3b; --vscode-textLink-foreground: #005fb8;
+    --vscode-textCodeBlock-background: #f2f2f2; --vscode-charts-blue: #1a85ff; --vscode-charts-green: #388a34;
+    --vscode-charts-red: #e51400; --vscode-charts-yellow: #bf8803; --vscode-icon-foreground: #3b3b3b;
+    --vscode-symbolIcon-propertyForeground: #0070c1;
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  document.body.className = `${q.get('theme') === 'light' ? 'light vscode-light' : 'dark vscode-dark'}`;
+  const fx = q.get('empty') ? { runs: [], details: {}, generatedAt: Date.now() } : await (await fetch('./fixture.json', { cache: 'no-store' })).json();
+  // Freeze "now" at fixture time so elapsed values are meaningful.
+  const offset = Date.now() - fx.generatedAt;
+  const RealDate = Date; const realNow = RealDate.now.bind(RealDate);
+  Date.now = () => realNow() - offset;
+  const runs = fx.runs;
+  const pickRun = runs.find((r) => r.runId === q.get('run') || r.name === q.get('run')) || runs[0];
+  const agentQ = q.get('agent');
+  const pickAgent = pickRun && agentQ ? pickRun.agents.find((a) => a.key === agentQ || a.label === agentQ) : undefined;
+  const send = (m) => window.dispatchEvent(new MessageEvent('message', { data: m }));
+  let state = {
+    runId: pickRun && pickRun.runId, agentKey: pickAgent ? pickAgent.key : null,
+    filter: q.get('filter') || 'all', search: '', tab: q.get('tab') || 'timeline', inspectorTab: q.get('itab') || 'activity',
+  };
+  window.acquireVsCodeApi = () => ({
+    getState: () => state,
+    setState: (s) => { state = s; },
+    postMessage: (m) => {
+      if (m.type === 'ready') send({ type: 'state', runs, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, now: Date.now() });
+      if (m.type === 'selectAgent' && m.agentKey) setTimeout(() => send({ type: 'agentDetail', runId: m.runId, detail: (fx.details[m.runId] || {})[m.agentKey] || null }), 10);
+    },
+  });
+  const s = document.createElement('script');
+  s.src = '../dist/webview.js';
+  s.onload = () => setTimeout(() => { window.__previewReady = true; }, 250);
+  document.body.appendChild(s);
+})();
+</script>
+</body>
+</html>

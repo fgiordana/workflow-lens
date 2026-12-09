@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "FileChanged": [
+      {
+        "matcher": ".workflow-requests.jsonl",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "/ABSOLUTE/PATH/TO/workflow-lens/bridge/hook.mjs"
+            ],
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "/ABSOLUTE/PATH/TO/workflow-lens/bridge/interrupted.mjs"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

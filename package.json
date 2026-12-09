@@ -1,0 +1,277 @@
+{
+  "name": "workflow-lens",
+  "displayName": "Workflow Lens",
+  "description": "Monitor, inspect and manage Claude Code workflows: live agent timeline, transcripts, tokens, files and one-click stop/resume/restart.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "workflowLens",
+          "title": "Workflow Lens",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "workflowLens": [
+        {
+          "id": "workflowLens.runs",
+          "name": "Workflows",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "workflowLens.runs",
+        "contents": "No Claude Code workflow runs found for this workspace yet.\nRuns appear here as soon as Claude starts a workflow.\n[Open Dashboard](command:workflowLens.openDashboard)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "workflowLens.openDashboard",
+        "title": "Open Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "workflowLens.refresh",
+        "title": "Refresh",
+        "category": "Workflow Lens",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "workflowLens.showRun",
+        "title": "Show in Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "workflowLens.stopRun",
+        "title": "Stop Workflow",
+        "category": "Workflow Lens",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "workflowLens.resumeRun",
+        "title": "Resume Workflow",
+        "category": "Workflow Lens",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "workflowLens.restartRun",
+        "title": "Restart Workflow",
+        "category": "Workflow Lens",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "workflowLens.openScript",
+        "title": "Open Script",
+        "category": "Workflow Lens",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "workflowLens.openJournal",
+        "title": "Open Journal",
+        "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.openTranscript",
+        "title": "Open Agent Transcript",
+        "category": "Workflow Lens",
+        "icon": "$(output)"
+      },
+      {
+        "command": "workflowLens.revealRun",
+        "title": "Reveal Run Folder",
+        "category": "Workflow Lens",
+        "icon": "$(folder-opened)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "workflowLens.openDashboard",
+          "when": "view == workflowLens.runs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.refresh",
+          "when": "view == workflowLens.runs",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "workflowLens.stopRun",
+          "when": "view == workflowLens.runs && viewItem =~ /run:active/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.resumeRun",
+          "when": "view == workflowLens.runs && viewItem =~ /run:inactive/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.showRun",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "inline@2"
+        },
+        {
+          "command": "workflowLens.showRun",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openScript",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.openJournal",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "1_open@3"
+        },
+        {
+          "command": "workflowLens.revealRun",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "1_open@4"
+        },
+        {
+          "command": "workflowLens.stopRun",
+          "when": "view == workflowLens.runs && viewItem =~ /run:active/",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "workflowLens.resumeRun",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "2_manage@2"
+        },
+        {
+          "command": "workflowLens.restartRun",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "2_manage@3"
+        },
+        {
+          "command": "workflowLens.openTranscript",
+          "when": "view == workflowLens.runs && viewItem == agent",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.openTranscript",
+          "when": "view == workflowLens.runs && viewItem == agent",
+          "group": "1_open@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "workflowLens.showRun",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.stopRun",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.resumeRun",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.restartRun",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openScript",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openJournal",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openTranscript",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.revealRun",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Workflow Lens",
+      "properties": {
+        "workflowLens.claudeProjectsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Override the Claude Code projects directory (default: ~/.claude/projects)."
+        },
+        "workflowLens.showAllProjects": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show workflow runs from every project, not only the current workspace."
+        },
+        "workflowLens.stallMinutes": {
+          "type": "number",
+          "default": 10,
+          "minimum": 3,
+          "description": "Minutes without any agent activity before a running workflow is flagged as possibly stalled. Long single generations can be silent for 20+ minutes."
+        },
+        "workflowLens.historyDays": {
+          "type": "number",
+          "default": 7,
+          "minimum": 1,
+          "description": "Hide finished runs older than this many days."
+        },
+        "workflowLens.bridgeTimeoutSeconds": {
+          "type": "number",
+          "default": 6,
+          "minimum": 2,
+          "description": "Seconds to wait for the hook bridge to acknowledge a request before offering the prefilled-chat fallback."
+        },
+        "workflowLens.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when a workflow finishes, fails, stops, or looks stalled."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "node esbuild.mjs --tests && node --test dist-test/*.test.cjs",
+    "preview:fixture": "node esbuild.mjs --fixture && node dist-test/fixture.cjs",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o workflow-lens.vsix",
+    "wf": "node scripts/wf.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@vscode/codicons": "^0.0.46-24",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0",
+    "preact": "^11.3.0"
+  }
+}
