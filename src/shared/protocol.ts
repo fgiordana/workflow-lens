@@ -1,5 +1,6 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
@@ -631,7 +632,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'context';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'context' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -689,7 +690,9 @@ export type HostToWebview =
   /** The selected context file's content (the reply to contextView's `selected`, sent again when it changes). */
   | { type: 'contextFile'; id: string; content: import('./context').ContextFileContent | null }
   /** One env value, after the user asked to reveal it (contextAction revealEnv); null when it no longer exists. */
-  | { type: 'contextEnvValue'; source: string; key: string; value: string | null };
+  | { type: 'contextEnvValue'; source: string; key: string; value: string | null }
+  /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
+  | ({ type: 'code' } & CodeUpdate);
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -729,7 +732,9 @@ export type WebviewToHost =
   /** The Context section is shown (or hidden): which folder, tab and file it needs. The host computes only that. */
   | { type: 'contextView'; visible: boolean; folder: string | null; tab: import('./context').ContextTab; selected: string | null }
   /** Context actions; the host re-resolves every id and path from its own scan and confirms deletes itself. */
-  | ({ type: 'contextAction'; folder: string | null } & import('./context').ContextActionMsg);
+  | ({ type: 'contextAction'; folder: string | null } & import('./context').ContextActionMsg)
+  /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
+  | ({ type: 'code' } & CodeRequest);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

@@ -25,6 +25,7 @@ import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
+import { CodeList, CodeMain, codeTotal, receiveCode, useCodeStore } from './components/Code';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
 import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from './components/Definitions';
@@ -65,6 +66,7 @@ function App() {
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
+  const code = useCodeStore();
   const appRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now());
   const [skew, setSkew] = useState(0);
@@ -127,6 +129,8 @@ function App() {
         setSpendView(m.view && Array.isArray(m.view.days) ? m.view : null);
       } else if (m.type === 'selectSession') {
         if (typeof m.sessionId === 'string') setUi({ section: 'sessions', liveSession: m.sessionId });
+      } else if (m.type === 'code') {
+        receiveCode(m);
       }
     };
     window.addEventListener('message', onMsg);
@@ -209,6 +213,7 @@ function App() {
     sessions: liveView?.waitingCount ?? 0,
     spend: 0,
     context: 0,
+    code: 0,
   };
   const total: Record<Section, number> = {
     runs: runs.length,
@@ -219,6 +224,7 @@ function App() {
     sessions: liveView?.live.length ?? 0,
     spend: 0,
     context: 0,
+    code: codeTotal(code),
   };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
@@ -348,6 +354,20 @@ function App() {
   } else if (ui.section === 'context') {
     list = <ContextList ui={ui} onUi={setUi} />;
     main = <ContextMain ui={ui} onUi={setUi} />;
+  } else if (ui.section === 'code') {
+    list = <CodeList ui={ui} onUi={setUi} now={clock} />;
+    main = (
+      <CodeMain
+        ui={ui}
+        onUi={setUi}
+        now={clock}
+        runs={runs}
+        agents={agents}
+        sessions={sessions}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+      />
+    );
   } else {
     list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
     main = run ? (
