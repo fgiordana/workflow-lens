@@ -72,7 +72,7 @@ export function Inspector(props: {
   // Background agents started with the Agent tool can be stopped (TaskStop, through the hook bridge).
   const sref = d.ref.scope === 'session' ? d.ref : null;
   const canStop = !!sref && d.background === true && d.status === 'running';
-  const stopProblem = canStop ? stopAgentProblem({ agentId: sref!.agentId, status: d.status, background: true }) : '';
+  const stopProblem = canStop ? stopAgentProblem({ agentId: sref!.agentId, status: d.status, background: true, parentAgentId: d.parentAgentId }) : '';
   const stopReqs = sref ? (props.stopRequests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === sref.agentId && q.sessionId === sref.sessionId && now - q.updatedAt < 120_000) : [];
   return (
     <aside class={cls} aria-label={`Agent ${d.label}`}>

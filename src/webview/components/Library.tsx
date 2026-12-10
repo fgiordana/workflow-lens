@@ -1,8 +1,8 @@
-// The Workflows section's Library: workflow scripts grouped by workflow name (saved workflows of
-// the project and the user, and the run scripts Claude Code keeps per session), with each run and
-// the args it used. Actions go to the host by script id; it resolves them again and confirms runs.
+// The Workflows section's Library: workflow scripts grouped by file name (saved workflows of the
+// project and the user, and the run scripts Claude Code keeps per session), with each run and the
+// args it used. Actions go to the host by script id; it resolves them again and confirms runs.
 import type { ControlRequestState, RunView } from '../../shared/protocol';
-import type { LibraryGroup, LibraryRun, LibraryScript, LibraryView } from '../../shared/library';
+import { groupRunTarget, type LibraryGroup, type LibraryRun, type LibraryScript, type LibraryView } from '../../shared/library';
 import { fmtAgo, fmtClock, fmtDuration } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
@@ -19,7 +19,9 @@ const SOURCE: Record<LibraryScript['source'], { label: string; icon: string; tit
 export function filterLibrary(view: LibraryView | null, search: string): LibraryGroup[] {
   const q = search.trim().toLowerCase();
   const groups = view?.groups ?? [];
-  return q ? groups.filter((g) => g.name.toLowerCase().includes(q) || (g.description ?? '').toLowerCase().includes(q)) : groups;
+  return q
+    ? groups.filter((g) => g.name.toLowerCase().includes(q) || (g.description ?? '').toLowerCase().includes(q) || g.scripts.some((s) => s.metaName?.toLowerCase().includes(q)))
+    : groups;
 }
 
 /** Runs / Library switch at the top of the Workflows sidebar. */
@@ -129,7 +131,15 @@ export function LibraryPanel(props: { group: LibraryGroup; requests: ControlRequ
   const runIds = new Set(g.runs.map((r) => r.runId));
   const reqs = props.requests.filter((q) => now - q.updatedAt < 120_000 && ((q.action === 'run' && q.scriptPath && paths.has(q.scriptPath)) || (q.runId && runIds.has(q.runId))));
   const saved = g.scripts.filter((s) => s.source !== 'session');
-  const runnable = saved.find((s) => !s.blocked);
+  const target = groupRunTarget(g);
+  const runnable = target && !target.blocked ? target : undefined;
+  const runTitle = runnable
+    ? `Start a new run of ${runnable.display} (${SOURCE[runnable.source].label.toLowerCase()} workflow), with args you give (asks, then confirms)`
+    : target?.blocked
+      ? `Cannot be run from here: ${target.blocked}`
+      : saved.length
+        ? 'Several saved workflows have this name: use the Run button of the one you want under Scripts'
+        : 'Only saved workflows can be started as new runs; use "Run again" on a run';
   const byScript = new Map(g.scripts.map((s) => [s.id, s]));
   const tracked = new Map(props.runs.map((r) => [r.runId, r]));
   return (
@@ -158,7 +168,7 @@ export function LibraryPanel(props: { group: LibraryGroup; requests: ControlRequ
           <button
             class="btn primary"
             disabled={!runnable}
-            title={runnable ? 'Start a new run of the saved workflow, with args you give (asks, then confirms)' : saved.length ? saved[0].blocked : 'Only saved workflows can be started as new runs; use "Run again" on a run'}
+            title={runTitle}
             onClick={() => runnable && post({ type: 'libraryAction', action: 'run', scriptId: runnable.id })}
           >
             <Icon name="play" /> Run with args…
@@ -199,8 +209,9 @@ export function LibraryPanel(props: { group: LibraryGroup; requests: ControlRequ
                     </span>
                   )}
                 </td>
-                <td class="ellipsis mono" title={s.path}>
+                <td class="ellipsis mono" title={s.metaName ? `${s.path}\nmeta name: ${s.metaName}` : s.path}>
                   {s.display}
+                  {s.metaName && <span class="muted"> · meta name “{s.metaName}”</span>}
                 </td>
                 <td class="muted">{s.mtime ? fmtAgo(now - s.mtime) : '–'}</td>
                 <td class="row-actions">

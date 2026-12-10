@@ -179,7 +179,7 @@ export class ControlClient implements vscode.Disposable {
     this.offered = key;
     const update = 'Update bridge';
     const never = "Don't ask again";
-    void vscode.window.showInformationMessage(`Workflow Lens: the hook bridge is outdated: ${info.reason ?? 'its scripts differ from this extension'}.`, update, never).then((c) => {
+    void vscode.window.showInformationMessage(plainNotice(`Workflow Lens: the hook bridge is outdated: ${info.reason ?? 'its scripts differ from this extension'}.`), update, never).then((c) => {
       if (c === update) void this.installBridge({ update: true });
       else if (c === never) void this.opts.memento.update(DECLINED_KEY, stamp);
     });
@@ -206,7 +206,7 @@ export class ControlClient implements vscode.Disposable {
       plan = planInstall(ctx, roots, target);
     } catch (e) {
       if (e instanceof NotInstalledError && !target) return this.installBridge();
-      void vscode.window.showErrorMessage(`Workflow Lens: the hook bridge cannot be installed: ${msg(e)}`, { modal: true });
+      void vscode.window.showErrorMessage(plainNotice(`Workflow Lens: the hook bridge cannot be installed: ${msg(e)}`), { modal: true });
       return;
     }
     if (planIsEmpty(plan)) {
@@ -214,14 +214,16 @@ export class ControlClient implements vscode.Disposable {
       const info = this.core.bridgeInfo();
       const left = plan.skipped.length ? ` Left alone: ${plan.skipped.join('; ')}.` : '';
       void vscode.window.showInformationMessage(
-        info.state === 'installed'
-          ? `Workflow Lens: the hook bridge is installed and up to date (${info.detail}).${left}`
-          : `Workflow Lens: nothing to change in the settings, but the bridge is ${info.state}: ${info.reason ?? info.detail}.${left}`,
+        plainNotice(
+          info.state === 'installed'
+            ? `Workflow Lens: the hook bridge is installed and up to date (${info.detail}).${left}`
+            : `Workflow Lens: nothing to change in the settings, but the bridge is ${info.state}: ${info.reason ?? info.detail}.${left}`,
+        ),
       );
       return;
     }
     const verb = target && plan.files.some((f) => f.op === 'install') ? 'Install' : 'Update';
-    const ok = await vscode.window.showWarningMessage(`${verb} the Workflow Lens hook bridge?`, { modal: true, detail: describePlan(plan, ctx.configDir).join('\n') }, verb);
+    const ok = await vscode.window.showWarningMessage(`${verb} the Workflow Lens hook bridge?`, { modal: true, detail: describePlan(plan, ctx.configDir).map(plainNotice).join('\n') }, verb);
     if (ok !== verb) return;
     try {
       const r = applyPlan(plan, ctx);
@@ -231,7 +233,9 @@ export class ControlClient implements vscode.Disposable {
       const docs = 'Open setup notes';
       void vscode.window
         .showInformationMessage(
-          `Workflow Lens: hook bridge ${verb === 'Install' ? 'installed' : 'updated'} (${where})${backups ? `; previous settings backed up in ${tilde(path.dirname(r.files.find((f) => f.backup)!.backup!))}` : ''}. Claude Code sessions load the hooks when they reload their settings; restart a session if requests time out.`,
+          plainNotice(
+            `Workflow Lens: hook bridge ${verb === 'Install' ? 'installed' : 'updated'} (${where})${backups ? `; previous settings backed up in ${tilde(path.dirname(r.files.find((f) => f.backup)!.backup!))}` : ''}. Claude Code sessions load the hooks when they reload their settings; restart a session if requests time out.`,
+          ),
           docs,
         )
         .then((c) => {
@@ -239,7 +243,7 @@ export class ControlClient implements vscode.Disposable {
         });
     } catch (e) {
       this.recheck();
-      void vscode.window.showErrorMessage(`Workflow Lens: the hook bridge install stopped: ${msg(e)}`, { modal: true });
+      void vscode.window.showErrorMessage(plainNotice(`Workflow Lens: the hook bridge install stopped: ${msg(e)}`), { modal: true });
     }
   }
 
@@ -294,11 +298,11 @@ export class ControlClient implements vscode.Disposable {
     try {
       plan = planUninstall(ctx, fileFolders().map((f) => f.uri.fsPath));
     } catch (e) {
-      void vscode.window.showErrorMessage(`Workflow Lens: ${msg(e)}`);
+      void vscode.window.showErrorMessage(plainNotice(`Workflow Lens: ${msg(e)}`));
       return;
     }
     if (!plan.files.length) {
-      void vscode.window.showInformationMessage(`Workflow Lens: no Workflow Lens hooks in the user or project settings${plan.skipped.length ? ` (left alone: ${plan.skipped.join('; ')})` : ''}.`);
+      void vscode.window.showInformationMessage(plainNotice(`Workflow Lens: no Workflow Lens hooks in the user or project settings${plan.skipped.length ? ` (left alone: ${plan.skipped.join('; ')})` : ''}.`));
       return;
     }
     let files = plan.files;
@@ -313,7 +317,7 @@ export class ControlClient implements vscode.Disposable {
     }
     const chosen = { ...plan, files };
     const detail = [
-      ...describePlan(chosen, ctx.configDir),
+      ...describePlan(chosen, ctx.configDir).map(plainNotice),
       '',
       `The scripts stay in ${tilde(installDir(ctx.configDir))}, since other projects may use them. Delete ${tilde(path.dirname(installDir(ctx.configDir)))} to remove them, the key and the backups.`,
     ].join('\n');
@@ -322,10 +326,10 @@ export class ControlClient implements vscode.Disposable {
     try {
       const r = applyPlan(chosen, ctx);
       this.recheck();
-      void vscode.window.showInformationMessage(`Workflow Lens: removed the bridge hooks from ${r.files.map((f) => tilde(f.file)).join(', ') || 'nothing (already gone)'}.`);
+      void vscode.window.showInformationMessage(plainNotice(`Workflow Lens: removed the bridge hooks from ${r.files.map((f) => tilde(f.file)).join(', ') || 'nothing (already gone)'}.`));
     } catch (e) {
       this.recheck();
-      void vscode.window.showErrorMessage(`Workflow Lens: the uninstall stopped: ${e instanceof SettingsError ? e.message : msg(e)}`, { modal: true });
+      void vscode.window.showErrorMessage(plainNotice(`Workflow Lens: the uninstall stopped: ${e instanceof SettingsError ? e.message : msg(e)}`), { modal: true });
     }
   }
 
@@ -342,7 +346,7 @@ export class ControlClient implements vscode.Disposable {
     const fix = state === 'off' ? 'Install hook bridge…' : state === 'broken' ? 'Repair hook bridge…' : state === 'outdated' ? 'Update hook bridge…' : undefined;
     void vscode.window
       .showInformationMessage(
-        `Workflow Lens: ${cap(reason)}. ${opened ? 'Opened the Claude chat with the request prefilled — press Enter to send it.' : 'The request was copied to the clipboard — paste it into the Claude chat.'}`,
+        `Workflow Lens: ${plainNotice(cap(reason))}. ${opened ? 'Opened the Claude chat with the request prefilled — press Enter to send it.' : 'The request was copied to the clipboard — paste it into the Claude chat.'}`,
         ...(fix ? [fix] : []),
       )
       .then((c) => {

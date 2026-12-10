@@ -25,9 +25,11 @@ export function stopTaskProblem(t: Pick<BackgroundTaskView, 'id' | 'status'> | u
 }
 
 /** Why an agent cannot be stopped from here, or ''. */
-export function stopAgentProblem(a: Pick<StandaloneAgentView, 'agentId' | 'status' | 'background'> | undefined): string {
+export function stopAgentProblem(a: (Pick<StandaloneAgentView, 'agentId' | 'status' | 'background'> & { parentAgentId?: string }) | undefined): string {
   if (!a) return 'that agent is no longer known';
   if (!a.background) return 'it is a foreground agent: Claude is waiting for it, so stop it in Claude Code (Esc)';
+  // The session's Claude is asked to stop an agent it started; one started by a subagent may not be known to it.
+  if (a.parentAgentId) return 'another agent started it, not the session itself, so the session may not be able to stop it: stop it in Claude Code'
   if (a.status !== 'running') return `the agent is not running (${a.status})`;
   if (!STOPPABLE_AGENT_RE.test(a.agentId)) return `its id (${clip(a.agentId, 40)}) is not one TaskStop takes`;
   return '';

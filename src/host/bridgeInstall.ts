@@ -881,6 +881,11 @@ interface Problem {
   sev: 'broken' | 'outdated';
   reason: string;
   sendable: boolean;
+  /**
+   * A FileChanged copy that reads another request protocol: how to describe it when another entry
+   * reads the current one (then it only ignores the requests: harmless, but worth fixing).
+   */
+  otherProtocol?: string;
 }
 
 interface RefCheck {
@@ -944,6 +949,7 @@ function checkRef(ref: HookRef, root: string | undefined, current: Stamp | undef
       sev: 'outdated',
       reason: otherProtocol ? `${reason}; it reads request protocol ${m.protocol}, this extension sends ${PROTOCOL}, so actions open the Claude chat until it is updated` : reason,
       sendable: !otherProtocol,
+      ...(otherProtocol ? { otherProtocol: `${what}: ${reason}; it reads request protocol ${m.protocol} and ignores this extension's requests (another Workflow Lens entry reads protocol ${PROTOCOL} and delivers them; update or remove it)` } : {}),
     });
   }
   return { problems: out, inert: false };
@@ -1010,7 +1016,15 @@ export function folderHealth(ctx: HealthCtx, root?: string, current = sourceStam
   const counted = refs.filter((r) => runs(r) || !refs.some((o) => o.event === r.event && runs(o)));
   const stale = refs.filter((r) => !counted.includes(r));
   const where = [...new Set(fc.filter((r) => counted.includes(r)).map((r) => r.loc.label))];
-  const warning = stale.length ? `${stale.flatMap((r) => checks.get(r)!.problems.map((p) => p.reason)).join('; ')} (it does nothing: another Workflow Lens entry handles it)` : undefined;
+  // A copy that reads another protocol ignores every request; while another counted FileChanged
+  // entry reads this one (and has nothing else that stops it), that one delivers them.
+  const speaksOurs = fc.some((r) => counted.includes(r) && checks.get(r)!.problems.every((p) => p.sendable && !p.otherProtocol));
+  const ignored = (p: Problem) => speaksOurs && !!p.otherProtocol;
+  const notes = [
+    ...(stale.length ? [`${stale.flatMap((r) => checks.get(r)!.problems.map((p) => p.reason)).join('; ')} (it does nothing: another Workflow Lens entry handles it)`] : []),
+    ...counted.flatMap((r) => checks.get(r)!.problems.filter(ignored).map((p) => p.otherProtocol!)),
+  ];
+  const warning = notes.length ? notes.join('; ') : undefined;
   const result = (state: BridgeState, reason: string | undefined, sendable: boolean): FolderHealth => ({ state, reason, sendable, where, refs, invalid, ...(warning ? { warning } : {}) });
   if (!fc.length) {
     const unreadable = read.find((r) => r.mentionsUs);
@@ -1024,7 +1038,7 @@ export function folderHealth(ctx: HealthCtx, root?: string, current = sourceStam
   // The most specific file that sets disableAllHooks decides.
   const off = [...read].reverse().find((r) => typeof r.value?.disableAllHooks === 'boolean');
   if (off?.value?.disableAllHooks === true) problems.push({ sev: 'broken', reason: `hooks are turned off (disableAllHooks in ${off.loc.label})`, sendable: false });
-  for (const r of counted) problems.push(...checks.get(r)!.problems);
+  for (const r of counted) problems.push(...checks.get(r)!.problems.filter((p) => !ignored(p)));
   try {
     if (!readKey(ctx.configDir)) problems.push({ sev: 'broken', reason: `the bridge key ${tilde(keyPath(ctx.configDir))} is missing`, sendable: true });
   } catch (e) {

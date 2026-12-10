@@ -20,6 +20,7 @@ export const REJECT_CODES: readonly string[];
 export const BG_TASK_RE: RegExp;
 export const BG_AGENT_RE: RegExp;
 export const MAX_ARGS_BYTES: number;
+export const MAX_ARGS_LINE: number;
 
 export function projectSlug(p: string): string;
 export function safeName(s: unknown): string;
@@ -96,7 +97,9 @@ export function pruneClaims(configDir: string, now?: number): void;
 
 export function validScriptPath(p: unknown, o: { projectsDir: string; project: string; sessionId: string; runId: string }): boolean;
 export function savedWorkflowKind(p: unknown, o: { root?: string; configDir?: string }): 'project' | 'user' | undefined;
+export function formatArgs(text: string): string;
 export function writeArgs(configDir: string, text: string, now?: number): { id: string; sha: string; file: string };
+export function removeArgs(configDir: string, id: string): boolean;
 export function checkArgs(configDir: string, id: string, sha: string): string | undefined;
 export function scriptExists(p: string): boolean;
 export function samePath(a: string, b: string): boolean;
@@ -119,6 +122,7 @@ export function checkRequest(
   ctx: { projectsDir: string; root?: string; configDir?: string; exists?: (p: string) => boolean },
 ): { ok: true; req: DeliveredRequest } | { ok: false; code: string };
 export function shellQuote(s: string): string;
+export const ARGS_NOTE: (file: string) => string;
 export function instruction(reqs: DeliveredRequest[], ackScript: string): string;
 
 export interface HookEnv {

@@ -206,12 +206,14 @@ export interface WorkflowTaskState {
 /** The args a Workflow call passed (the `args` input: any JSON value). */
 export interface WorkflowLaunchInput {
   hasArgs: boolean;
+  /** A resume (`resumeFromRunId`): it reuses the run's own args, so it says nothing about them. */
+  resume?: boolean;
   /** Compact JSON of the args; undefined without args or when they are larger than MAX_ARGS_JSON (`tooLarge`). */
   argsJson?: string;
   tooLarge?: boolean;
 }
 
-/** What a run's launches say about its args: `json` from the latest launch that passed any (undefined: none). */
+/** What a run's fresh launch passed as args: `json` (undefined: none). */
 export interface RunArgs {
   json?: string;
   tooLarge?: boolean;
@@ -219,6 +221,12 @@ export interface RunArgs {
 
 /** The args part of a Workflow tool_use input. */
 export function launchInput(input: Json): WorkflowLaunchInput {
+  const resume = !!input && typeof input === 'object' && typeof input.resumeFromRunId === 'string' && input.resumeFromRunId !== '';
+  const out = launchArgs(input);
+  return resume ? { ...out, resume: true } : out;
+}
+
+function launchArgs(input: Json): WorkflowLaunchInput {
   if (!input || typeof input !== 'object' || !('args' in input) || input.args === undefined) return { hasArgs: false };
   let json: string | undefined;
   try {
@@ -283,19 +291,17 @@ export class BackgroundTaskTracker {
   }
 
   /**
-   * A run's args: those of its latest launch that passed any (a resume passes none and reuses the
-   * run's); `{}` when its launches passed none; undefined when no launch of it was read.
+   * A run's args: those its fresh launch passed (`{}`: none). Undefined when that launch was not
+   * read: resumes (`resumeFromRunId`) reuse the run's args and say nothing about them.
    */
   runArgsOf(runId: string): RunArgs | undefined {
-    let seen = false;
     let best: WorkflowTaskState | undefined;
     for (const w of this.workflowTasks.values()) {
-      if (w.runId !== runId || !w.input) continue;
-      seen = true;
-      if (w.input.hasArgs && (!best || (w.launchedAt ?? 0) >= (best.launchedAt ?? 0))) best = w;
+      if (w.runId !== runId || !w.input || w.input.resume) continue;
+      if (!best || (w.launchedAt ?? 0) >= (best.launchedAt ?? 0)) best = w;
     }
-    if (!seen) return undefined;
-    return best?.input ? { json: best.input.argsJson, tooLarge: best.input.tooLarge } : {};
+    if (!best?.input) return undefined;
+    return best.input.hasArgs ? { json: best.input.argsJson, tooLarge: best.input.tooLarge } : {};
   }
 
   /** Workflow task id of a run (its latest launch), when a launch was seen. */

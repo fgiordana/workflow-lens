@@ -151,15 +151,17 @@ export interface LibraryInput {
   argsOf: (runId: string) => RunArgs | undefined;
   /** How a path is shown. */
   display: (p: string) => string;
-  /** Why a script cannot be run from here (undefined: it can). */
-  blocked?: (s: FoundScript, name: string) => string | undefined;
+  /** Why a script cannot be run from here (undefined: it can). `metaName`: its meta name, if any. */
+  blocked?: (s: FoundScript, metaName: string | undefined) => string | undefined;
 }
 
 const SOURCE_ORDER: Record<ScriptSource, number> = { project: 0, user: 1, session: 2 };
 
 /**
- * Groups the scripts by workflow name (the meta name, else the file's), attaches each group's runs
- * (tracked runs by run id, and run scripts the dashboard does not track) with the args each used.
+ * Groups the scripts by file name (`stem`: never by the meta name, which the file itself sets, so a
+ * repository script cannot join one of your workflows' groups by naming itself like it), attaches
+ * each group's runs (tracked runs by run id, and run scripts the dashboard does not track) with the
+ * args each used.
  */
 export function buildLibrary(input: LibraryInput): LibraryGroup[] {
   const groups = new Map<string, LibraryGroup>();
@@ -175,21 +177,22 @@ export function buildLibrary(input: LibraryInput): LibraryGroup[] {
   const seenRuns = new Set<string>();
   for (const s of input.scripts) {
     const meta = input.meta(s);
-    const name = (meta.name ?? '').trim() || s.stem;
-    const g = group(name);
+    const metaName = (meta.name ?? '').trim() || undefined;
+    const g = group(s.stem);
     g.description ??= meta.description;
     const script: LibraryScript = {
       id: scriptId(s.path),
       source: s.source,
       path: s.path,
       display: input.display(s.path),
-      name,
+      name: s.stem,
+      ...(metaName && metaName !== s.stem ? { metaName } : {}),
       description: meta.description,
       mtime: s.mtime,
       size: s.size,
       ...(s.runId ? { runId: s.runId, sessionId: s.sessionId, project: s.project } : {}),
     };
-    const blocked = input.blocked?.(s, name);
+    const blocked = input.blocked?.(s, metaName);
     if (blocked) script.blocked = blocked;
     g.scripts.push(script);
     if (s.runId && !seenRuns.has(s.runId)) {

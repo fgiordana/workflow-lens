@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import type { AgentSummary, BackgroundTaskView, RunView, StandaloneAgentView } from '../src/shared/protocol';
 import { emptyTokens } from '../src/shared/protocol';
 import { emptyCost } from '../src/shared/pricing';
-import { argsPreview, findGroup, parseLibraryAction } from '../src/shared/library';
+import { argsPreview, findGroup, groupRunTarget, parseLibraryAction, type LibraryScript } from '../src/shared/library';
 import { compareCandidates, compareRuns, fmtDelta, outputDocument, ratio } from '../src/shared/compare';
 import { plainNotice, stopAgentProblem, stopTaskProblem, taskLabel } from '../src/shared/remote';
 import { MetaCache, buildLibrary, listSavedWorkflows, listSessionScripts, scriptId, type FoundScript } from '../src/data/library';
@@ -92,14 +92,17 @@ test('MetaCache: reads the meta literal from the head of a script, again only wh
 const run = (o: Partial<RunView> & { runId: string }): RunView =>
   ({ name: 'review', project: '-w-p', sessionId: S1, runDir: '', status: 'completed', launches: 1, phases: [], agents: [], logs: [], totals: { tokens: emptyTokens(), cost: emptyCost(), toolCalls: 0, agentsDone: 0, agentsTotal: 0 }, ...o }) as RunView;
 
-test('buildLibrary: groups by meta name, attaches runs with their args, saved workflows first', () => {
+test('buildLibrary: groups by file name (the meta name is only shown), attaches runs with their args, saved workflows first', () => {
   const found: FoundScript[] = [
     { source: 'session', path: '/c/projects/-w-p/s1/workflows/scripts/review-wf_aaaaaa1.js', mtime: T0 + 1000, size: 10, stem: 'review', runId: 'wf_aaaaaa1', sessionId: S1, project: '-w-p' },
     { source: 'session', path: '/c/projects/-w-p/s2/workflows/scripts/review-wf_bbbbbb2.js', mtime: T0 + 2000, size: 10, stem: 'review', runId: 'wf_bbbbbb2', sessionId: S2, project: '-w-p' },
     { source: 'project', path: '/w/p/.claude/workflows/rev.js', mtime: T0, size: 10, stem: 'rev' },
     { source: 'user', path: '/c/workflows/digest.js', mtime: T0 - 1000, size: 10, stem: 'digest' },
+    { source: 'project', path: '/w/p/.claude/workflows/review.js', mtime: T0 - 500, size: 10, stem: 'review' },
   ];
-  const metas: Record<string, string | undefined> = { '/w/p/.claude/workflows/rev.js': 'review' };
+  // a repository script that names itself like another workflow does not join that workflow's group
+  const metas: Record<string, string | undefined> = { '/w/p/.claude/workflows/rev.js': 'review', '/w/p/.claude/workflows/review.js': 'review' };
+  const seenMeta: Array<[string, string | undefined]> = [];
   const runs = [run({ runId: 'wf_aaaaaa1', startedAt: T0 + 500, endedAt: T0 + 900 }), run({ runId: 'wf_zzzzzz9', name: 'gone', startedAt: T0 - 5000 })];
   const args: Record<string, { json?: string; tooLarge?: boolean } | undefined> = { wf_aaaaaa1: { json: '{"topic":"auth"}' }, wf_zzzzzz9: {} };
   const groups = buildLibrary({
@@ -108,13 +111,20 @@ test('buildLibrary: groups by meta name, attaches runs with their args, saved wo
     meta: (s) => ({ name: metas[s.path], phases: [] }),
     argsOf: (id) => args[id],
     display: (p) => path.basename(p),
-    blocked: (s) => (s.source === 'user' ? 'nope' : undefined),
+    blocked: (s, metaName) => {
+      seenMeta.push([s.stem, metaName]);
+      return s.source === 'user' ? 'nope' : undefined;
+    },
   });
-  assert.deepEqual(groups.map((g) => g.name), ['review', 'digest', 'gone'], 'the most recently used first');
+  assert.deepEqual(groups.map((g) => g.name), ['review', 'rev', 'digest', 'gone'], 'the most recently used first');
   const review = findGroup({ groups, folders: [] }, 'review')!;
   assert.deepEqual(review.scripts.map((s) => s.source), ['project', 'session', 'session'], 'saved first, then the newest run copy');
-  assert.equal(review.scripts[0].id, scriptId('/w/p/.claude/workflows/rev.js'));
+  assert.equal(review.scripts[0].id, scriptId('/w/p/.claude/workflows/review.js'));
+  assert.equal(review.scripts[0].metaName, undefined, 'the same as the file name');
   assert.match(review.scripts[0].id, /^[0-9a-f]{24}$/);
+  const rev = findGroup({ groups, folders: [] }, 'rev')!;
+  assert.deepEqual(rev.scripts.map((s) => [s.name, s.metaName]), [['rev', 'review']]);
+  assert.deepEqual(seenMeta.find(([stem]) => stem === 'rev'), ['rev', 'review'], 'the rules see the meta name');
   const [a, b] = review.runs.sort((x, y) => x.runId.localeCompare(y.runId));
   assert.deepEqual([a.tracked, a.status, a.args, a.scriptId], [true, 'completed', '{"topic":"auth"}', scriptId(found[0].path)]);
   assert.deepEqual([b.tracked, b.status, b.args, b.startedAt], [false, undefined, undefined, T0 + 2000], 'an untracked run script: no status or args');
@@ -123,6 +133,12 @@ test('buildLibrary: groups by meta name, attaches runs with their args, saved wo
   assert.deepEqual(gone.runs.map((r) => [r.runId, r.args, r.scriptId]), [['wf_zzzzzz9', '', undefined]], 'tracked, launched without args, script gone');
   assert.equal(findGroup({ groups, folders: [] }, 'digest')!.scripts[0].blocked, 'nope');
   assert.equal(findGroup({ groups, folders: [] }, 'nothing'), undefined);
+  // the group's own Run: never a project script when the group has a user workflow, even a blocked one
+  const sc = (source: LibraryScript['source'], id: string, blocked?: string) => ({ id, source, path: id, display: id, name: 'deploy', ...(blocked ? { blocked } : {}) }) as LibraryScript;
+  assert.equal(groupRunTarget({ scripts: [sc('project', 'p'), sc('user', 'u', 'shadowed'), sc('session', 's')] })?.id, 'u');
+  assert.equal(groupRunTarget({ scripts: [sc('project', 'p'), sc('session', 's')] })?.id, 'p');
+  assert.equal(groupRunTarget({ scripts: [sc('project', 'p1'), sc('project', 'p2')] }), undefined, 'several: pick a row');
+  assert.equal(groupRunTarget({ scripts: [sc('session', 's')] }), undefined);
   assert.equal(findGroup(null, 'review'), undefined);
 });
 
@@ -156,7 +172,7 @@ test('parseLibraryAction: only known actions and hex script ids', () => {
 
 // ------------------------------------------------------------------ args from the transcript
 
-test('tasks: a run\'s args come from the Workflow call that launched it; a resume keeps them', () => {
+test('tasks: a run\'s args come from the Workflow call that launched it, never from a resume', () => {
   assert.deepEqual(launchInput({ name: 'x' }), { hasArgs: false });
   assert.deepEqual(launchInput({ args: { a: [1, 2] } }), { hasArgs: true, argsJson: '{"a":[1,2]}' });
   assert.deepEqual(launchInput({ args: 'x'.repeat(70 * 1024) }), { hasArgs: true, tooLarge: true });
@@ -181,6 +197,15 @@ test('tasks: a run\'s args come from the Workflow call that launched it; a resum
   // a result without its call (the call was before the part read) says nothing about args
   tr.ingest(launched('toolu_4', 31, 'w4444dddd', 'wf_cccccc3'));
   assert.equal(tr.runArgsOf('wf_cccccc3'), undefined);
+  // only a resume was read (the fresh launch is older than the part read): the args are unknown, not "none"
+  assert.deepEqual(launchInput({ scriptPath: '/x.js', resumeFromRunId: 'wf_dddddd4' }), { hasArgs: false, resume: true });
+  tr.ingest(use('toolu_5', 40, { scriptPath: '/x.js', resumeFromRunId: 'wf_dddddd4' }));
+  tr.ingest(launched('toolu_5', 41, 'w5555eeee', 'wf_dddddd4'));
+  assert.equal(tr.runArgsOf('wf_dddddd4'), undefined);
+  // and a resume that passes args does not override the fresh launch's
+  tr.ingest(use('toolu_6', 50, { scriptPath: '/x.js', resumeFromRunId: 'wf_bbbbbb2', args: { other: 1 } }));
+  tr.ingest(launched('toolu_6', 51, 'w6666ffff', 'wf_bbbbbb2'));
+  assert.deepEqual(tr.runArgsOf('wf_bbbbbb2'), {});
 });
 
 // ------------------------------------------------------------------ comparing runs
@@ -231,6 +256,11 @@ test('compareRuns: totals, phases and agents aligned by label (and occurrence), 
       ['Verify', undefined, 1, undefined, 5000, undefined],
     ],
   );
+  // an agent really labelled "x #2" is its own row, not the second "x"
+  const twice = run({ runId: 'wf_eeeeee5', agents: [agent({ key: 'k1', label: 'x' }), agent({ key: 'k2', label: 'x' }), agent({ key: 'k3', label: 'x #2' })] });
+  const rows = compareRuns(twice, twice, T0).agents;
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((r) => r.a && r.b && r.a.key === r.b.key), 'each agent meets itself');
   // a running run lasts until now
   assert.equal(compareRuns(run({ runId: 'wf_cccccc3', status: 'running', startedAt: T0 }), b, T0 + 5000).a.durationMs, 5000);
   assert.equal(fmtDelta(1500, (n) => `${n}`), '+1500');
@@ -272,6 +302,7 @@ test('remote: only running tasks and background agents with ids TaskStop takes c
   assert.match(stopAgentProblem(a({ background: false })), /foreground agent/);
   assert.match(stopAgentProblem(a({ status: 'done' })), /not running/);
   assert.match(stopAgentProblem(a({ agentId: 'my-agent' })), /not one TaskStop takes/);
+  assert.match(stopAgentProblem(a({ parentAgentId: 'afedcba9876543210' })), /another agent started it/);
   assert.match(stopAgentProblem(undefined), /no longer known/);
 });
 
