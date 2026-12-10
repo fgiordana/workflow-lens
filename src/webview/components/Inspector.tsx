@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import type { ActivityItem, AgentDetail } from '../../shared/protocol';
 import { totalTokens } from '../../shared/protocol';
 import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
+import { activitySignal, optionId, uniqueKeys } from '../a11y';
+import { onTablistKey, useFollow } from '../hooks';
 import { Markdown, ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, toolIcon } from './common';
@@ -11,6 +13,7 @@ type Tab = UiState['inspectorTab'];
 
 export function Inspector(props: {
   detail: AgentDetail | null;
+  /** No reply yet for the wanted agent (false: the host answered without details, or gave up waiting). */
   loading: boolean;
   now: number;
   tab: Tab;
@@ -24,14 +27,21 @@ export function Inspector(props: {
   const cls = `inspector ${props.full ? 'full' : ''}`;
   if (!d) {
     return (
-      <aside class={cls}>
+      <aside class={cls} aria-label="Agent" aria-busy={props.loading}>
         <div class="insp-head">
           <span class="grow" />
-          <button class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
+          <button class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
             <Icon name="close" />
           </button>
         </div>
-        <Empty icon={props.loading ? 'loading~spin' : 'person'} title={props.loading ? 'Loading agent…' : 'Agent not found'} />
+        {props.loading ? (
+          <Empty icon="loading~spin" title="Loading agent…" />
+        ) : (
+          <Empty icon="person" title="Agent not found">
+            No details are available for this agent: its transcript may be gone, or its session is no longer tracked (see the historyDays and maxSessions
+            settings).
+          </Empty>
+        )}
       </aside>
     );
   }
@@ -44,8 +54,10 @@ export function Inspector(props: {
     ['images', 'Images', 'file-media', d.images.length],
     ['tokens', 'Tokens', 'dashboard'],
   ];
+  // Per-agent view state (follow, expanded rows) must not carry over to another agent.
+  const agentKey = JSON.stringify(d.ref);
   return (
-    <aside class={cls}>
+    <aside class={cls} aria-label={`Agent ${d.label}`}>
       <div class="insp-head">
         <AgentIcon status={d.status} />
         <div class="insp-title">
@@ -68,26 +80,34 @@ export function Inspector(props: {
             {d.status === 'running' && d.lastActivity && <span>active {fmtAgo(now - d.lastActivity)}</span>}
           </div>
         </div>
-        <button class="icon-btn" title="Open raw transcript" onClick={() => post({ type: 'openTranscript', ref: d.ref })}>
+        <button class="icon-btn" title="Open raw transcript" aria-label="Open raw transcript" onClick={() => post({ type: 'openTranscript', ref: d.ref })}>
           <Icon name="go-to-file" />
         </button>
-        <button class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
+        <button class="icon-btn" title="Close (Esc)" aria-label="Close" onClick={props.onClose}>
           <Icon name="close" />
         </button>
       </div>
-      <nav class="tabs small" role="tablist">
+      <nav class="tabs small" role="tablist" aria-label="Agent details" onKeyDown={onTablistKey}>
         {tabs.map(([id, label, icon, n]) => (
-          <button role="tab" aria-selected={tab === id} class={tab === id ? 'on' : ''} onClick={() => props.onTab(id)}>
+          <button
+            key={id}
+            id={`insp-tab-${id}`}
+            role="tab"
+            aria-selected={tab === id}
+            aria-controls="insp-panel"
+            class={tab === id ? 'on' : ''}
+            onClick={() => props.onTab(id)}
+          >
             <Icon name={icon} /> {label}
             {n ? <span class="count">{n}</span> : null}
           </button>
         ))}
       </nav>
-      <div class="insp-body">
-        {tab === 'activity' && <Activity detail={d} now={now} />}
+      <div class="insp-body" id="insp-panel" role="tabpanel" aria-labelledby={`insp-tab-${tab}`}>
+        {tab === 'activity' && <Activity key={agentKey} detail={d} now={now} />}
         {tab === 'prompt' &&
           (d.prompt.length ? (
-            d.prompt.map((p, i) => <PromptPart label={p.label} text={p.text} initiallyOpen={i === d.prompt.length - 1} />)
+            d.prompt.map((p, i) => <PromptPart key={`${agentKey}:${i}`} label={p.label} text={p.text} initiallyOpen={i === d.prompt.length - 1} />)
           ) : (
             <Empty icon="comment" title="No prompt recorded" />
           ))}
@@ -111,22 +131,16 @@ function PromptPart({ label, text, initiallyOpen }: { label: string; text: strin
   const [open, setOpen] = useState(initiallyOpen);
   return (
     <div class={`fold ${open ? 'open' : ''}`}>
-      <button class="fold-head" onClick={() => setOpen(!open)}>
-        <Icon name={open ? 'chevron-down' : 'chevron-right'} />
-        <span>{label}</span>
-        <span class="muted">{text.length.toLocaleString()} chars</span>
-        <span class="grow" />
-        <span
-          class="icon-btn"
-          title="Copy"
-          onClick={(e) => {
-            e.stopPropagation();
-            post({ type: 'copy', text });
-          }}
-        >
+      <div class="fold-head">
+        <button type="button" class="fold-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} />
+          <span>{label}</span>
+          <span class="muted">{text.length.toLocaleString()} chars</span>
+        </button>
+        <button type="button" class="icon-btn" title="Copy" aria-label={`Copy ${label}`} onClick={() => post({ type: 'copy', text })}>
           <Icon name="copy" />
-        </span>
-      </button>
+        </button>
+      </div>
       {open && <Markdown text={text} className="fold-body" />}
     </div>
   );
@@ -144,13 +158,18 @@ function LatestMessage({ detail: d }: { detail: AgentDetail }) {
 }
 
 function Activity({ detail: d, now }: { detail: AgentDetail; now: number }) {
-  const [follow, setFollow] = useState(true);
   const [showThinking, setShowThinking] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const items = d.activity.filter((a) => showThinking || a.kind !== 'thinking');
-  useEffect(() => {
-    if (follow && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [d.activity.length, follow]);
+  // Expanded rows, by stable item key: they stay with their item as the window slides.
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const { ref, follow, setFollow, onScroll, onWheel } = useFollow<HTMLDivElement>(activitySignal(d, showThinking));
+  const keys = uniqueKeys(d.activity);
+  const rows = d.activity.map((item, i) => ({ item, key: keys[i] })).filter(({ item }) => showThinking || item.kind !== 'thinking');
+  const toggle = (key: string) =>
+    setExpanded((s) => {
+      const next = new Set(s);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   return (
     <div class="activity-wrap">
       <div class="activity-tools">
@@ -165,33 +184,48 @@ function Activity({ detail: d, now }: { detail: AgentDetail; now: number }) {
           <input type="checkbox" checked={follow} onChange={(e) => setFollow((e.target as HTMLInputElement).checked)} /> follow
         </label>
       </div>
-      <div class="activity" ref={ref} onWheel={(e) => e.deltaY < 0 && setFollow(false)}>
-        {!items.length && <Empty icon="loading~spin" title="Waiting for activity…" />}
-        {items.map((a) => (
-          <ActivityRow item={a} now={now} />
+      <div class="activity" ref={ref} onScroll={onScroll} onWheel={onWheel}>
+        {!rows.length && <Empty icon="loading~spin" title="Waiting for activity…" />}
+        {rows.map(({ item, key }) => (
+          <ActivityRow key={key} item={item} bodyId={optionId('act', key)} open={expanded.has(key)} onToggle={() => toggle(key)} now={now} />
         ))}
       </div>
     </div>
   );
 }
 
-function ActivityRow({ item: a, now }: { item: ActivityItem; now: number }) {
-  const [open, setOpen] = useState(false);
+const KIND_LABEL: Record<ActivityItem['kind'], string> = { tool: 'Tool call', text: 'Message', thinking: 'Thinking' };
+
+function ActivityRow({ item: a, bodyId, open, onToggle, now }: { item: ActivityItem; bodyId: string; open: boolean; onToggle: () => void; now: number }) {
   const icon = a.kind === 'text' ? 'comment' : a.kind === 'thinking' ? 'lightbulb' : toolIcon(a.tool);
   const expandable = !!(a.input || a.output);
+  const shown = open && expandable;
+  const head = (
+    <>
+      <Icon
+        name={a.pending ? 'loading~spin' : icon}
+        class={a.isError ? 'tone-err' : a.kind === 'tool' ? 'tone-accent' : 'muted'}
+        title={a.pending ? `${a.tool ?? 'Tool'}: running` : a.kind === 'tool' ? (a.tool ?? KIND_LABEL.tool) : KIND_LABEL[a.kind]}
+      />
+      <span class="act-title">{a.kind === 'text' ? <em>{a.title}</em> : a.title}</span>
+      {a.isError && <span class="chip tone-err">error</span>}
+      {a.durationMs !== undefined && a.durationMs > 1500 && <span class="muted num">{fmtDuration(a.durationMs)}</span>}
+      <span class="muted num act-time" title={fmtClock(a.at)}>
+        {a.at ? fmtAgo(now - a.at) : ''}
+      </span>
+    </>
+  );
   return (
-    <div class={`act act-${a.kind} ${a.isError ? 'act-error' : ''} ${open ? 'open' : ''}`}>
-      <div class="act-head" onClick={() => expandable && setOpen(!open)}>
-        <Icon name={a.pending ? 'loading~spin' : icon} class={a.isError ? 'tone-err' : a.kind === 'tool' ? 'tone-accent' : 'muted'} />
-        <span class="act-title">{a.kind === 'text' ? <em>{a.title}</em> : a.title}</span>
-        {a.isError && <span class="chip tone-err">error</span>}
-        {a.durationMs !== undefined && a.durationMs > 1500 && <span class="muted num">{fmtDuration(a.durationMs)}</span>}
-        <span class="muted num act-time" title={fmtClock(a.at)}>
-          {a.at ? fmtAgo(now - a.at) : ''}
-        </span>
-      </div>
-      {open && (
-        <div class="act-body">
+    <div class={`act act-${a.kind} ${a.isError ? 'act-error' : ''} ${shown ? 'open' : ''}`}>
+      {expandable ? (
+        <button type="button" class="act-head" aria-expanded={shown} aria-controls={shown ? bodyId : undefined} onClick={onToggle}>
+          {head}
+        </button>
+      ) : (
+        <div class="act-head static">{head}</div>
+      )}
+      {shown && (
+        <div class="act-body" id={bodyId}>
           {a.kind !== 'tool' && a.output && <Markdown text={a.output} />}
           {a.kind === 'tool' && a.input && (
             <>
@@ -214,16 +248,23 @@ function ActivityRow({ item: a, now }: { item: ActivityItem; now: number }) {
 function Files({ detail: d }: { detail: AgentDetail }) {
   if (!d.files.length) return <Empty icon="files" title="No files changed">Files the agent creates or edits with Write/Edit appear here.</Empty>;
   return (
-    <ul class="file-list">
+    <ul class="file-list" aria-label="Files changed">
       {d.files.map((f) => (
-        <li onClick={() => post({ type: 'openFile', path: f.path })} title={f.path}>
-          <Icon name={f.ops.includes('write') ? 'new-file' : 'edit'} class="tone-accent" />
-          <span class="ellipsis">{f.display}</span>
-          <span class="grow" />
-          {f.ops.map((o) => (
-            <span class="chip">{o}</span>
-          ))}
-          <span class="muted num">×{f.count}</span>
+        <li key={f.path}>
+          <button type="button" class="row-btn" onClick={() => post({ type: 'openFile', path: f.path })} title={`Open ${f.path}`}>
+            <Icon name={f.ops.includes('write') ? 'new-file' : 'edit'} class="tone-accent" />
+            <span class="ellipsis">{f.display}</span>
+            <span class="grow" />
+            {f.ops.map((o) => (
+              <span key={o} class="chip">
+                {o}
+              </span>
+            ))}
+            <span class="muted num">
+              <span aria-hidden="true">×{f.count}</span>
+              <span class="sr-only">{`, ${f.count} ${f.count === 1 ? 'time' : 'times'}`}</span>
+            </span>
+          </button>
         </li>
       ))}
     </ul>
@@ -233,16 +274,24 @@ function Files({ detail: d }: { detail: AgentDetail }) {
 function Images({ detail: d }: { detail: AgentDetail }) {
   if (!d.images.length) return <Empty icon="file-media" title="No images">Images the agent looked at (for example rendered screenshots) appear here.</Empty>;
   return (
-    <div class="image-grid">
+    <ul class="image-grid" aria-label="Images">
       {d.images.map((img) => (
-        <figure onClick={() => post({ type: 'openFile', path: img.path })} title={img.path}>
-          {img.uri ? <img src={img.uri} alt={img.display} loading="lazy" /> : <div class="img-missing"><Icon name="file-media" /></div>}
-          <figcaption>
-            <Icon name={img.op === 'read' ? 'eye' : 'new-file'} /> <span class="ellipsis">{img.display}</span>
-          </figcaption>
-        </figure>
+        <li key={img.path}>
+          <button type="button" class="img-tile" onClick={() => post({ type: 'openFile', path: img.path })} title={`Open ${img.path}`}>
+            {img.uri ? (
+              <img src={img.uri} alt="" loading="lazy" />
+            ) : (
+              <span class="img-missing">
+                <Icon name="file-media" />
+              </span>
+            )}
+            <span class="img-caption">
+              <Icon name={img.op === 'read' ? 'eye' : 'new-file'} title={img.op === 'read' ? 'Viewed' : 'Written'} /> <span class="ellipsis">{img.display}</span>
+            </span>
+          </button>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -273,7 +322,7 @@ function Tokens({ detail: d }: { detail: AgentDetail }) {
           </>
         )}
       </div>
-      <div class="token-stack">
+      <div class="token-stack" aria-hidden="true">
         {rows.map(([, v, cls, tip]) => (
           <span class={`seg ${cls}`} style={{ width: `${(v / total) * 100}%` }} title={tip} />
         ))}

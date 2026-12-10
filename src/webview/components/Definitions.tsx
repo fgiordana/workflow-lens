@@ -2,9 +2,11 @@ import type { AgentDefinition, AgentRef, DefRef, DefSource, StandaloneAgentView 
 import { DEF_COLORS, DEF_SOURCES, DEF_SOURCE_LABEL, agentsOfType, defRef as refOf, sameDef } from '../../shared/definitions';
 import { fmtAgo, fmtCost, fmtDuration } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
+import { optionId } from '../a11y';
+import { useListbox } from '../hooks';
 import { Markdown } from '../markdown';
 import { post, type UiState } from '../vscode';
-import { AGENT_STATUS, Empty, Icon, Stat } from './common';
+import { AGENT_STATUS, Dot, Empty, Icon, Stat } from './common';
 import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
 
 const GROUP_LABEL: Record<DefSource, string> = { project: 'Project', user: 'User', plugin: 'Plugins', builtin: 'Built-in', listed: 'Listed by the last session' };
@@ -20,6 +22,7 @@ const NO_FILE_HELP = 'Listed by Claude Code in the latest session, but no defini
 
 const shortName = (d: AgentDefinition) => (d.plugin && d.name.startsWith(`${d.plugin}:`) ? d.name.slice(d.plugin.length + 1) : d.name);
 const firstLine = (s?: string) => (s ?? '').split('\n').find((l) => l.trim())?.trim() ?? '';
+const defKey = (d: AgentDefinition) => d.id || `${d.source}:${d.name}`;
 
 export function filterDefs(defs: AgentDefinition[], ui: UiState): AgentDefinition[] {
   const q = ui.search.trim().toLowerCase();
@@ -36,7 +39,7 @@ export function filterDefs(defs: AgentDefinition[], ui: UiState): AgentDefinitio
 
 function ColorDot({ def }: { def: AgentDefinition }) {
   const c = def.color ? DEF_COLORS[def.color] : undefined;
-  return <span class={`dot ${c ? '' : 'tone-muted'}`} style={c ? { color: c.css } : undefined} title={def.color ? `color: ${def.color}` : undefined} />;
+  return <Dot class={c ? '' : 'tone-muted'} style={c ? { color: c.css } : undefined} title={def.color ? `color: ${def.color}` : undefined} decorative />;
 }
 
 function Flags({ def: d }: { def: AgentDefinition }) {
@@ -66,46 +69,51 @@ function Flags({ def: d }: { def: AgentDefinition }) {
 export function DefinitionList(props: { defs: AgentDefinition[]; ui: UiState; onUi: (p: Partial<UiState>) => void; onSelect: (r: DefRef) => void }) {
   const { defs, ui } = props;
   const shown = filterDefs(defs, ui);
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const i = shown.findIndex((d) => sameDef(d, ui.def));
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) props.onSelect(refOf(next));
-  };
+  // Keyboard order is the visual order (grouped by source).
+  const groups = DEF_SOURCES.map((src) => ({ src, list: shown.filter((d) => d.source === src) })).filter((g) => g.list.length);
+  const ordered = groups.flatMap((g) => g.list);
+  const activeDef = ordered.find((d) => sameDef(d, ui.def));
+  const listbox = useListbox({
+    prefix: 'def',
+    label: 'Subagents',
+    keys: ordered.map(defKey),
+    active: activeDef ? defKey(activeDef) : undefined,
+    onSelect: (i) => props.onSelect(refOf(ordered[i])),
+  });
   return (
     <>
       <div class="defs-tools">
         <button class="btn primary" onClick={() => post({ type: 'defAction', action: 'new' })} title="Create a project or user subagent">
           <Icon name="add" /> New subagent
         </button>
-        <button class="icon-btn" title="Rescan definition files and plugins" onClick={() => post({ type: 'defAction', action: 'refresh' })}>
+        <button class="icon-btn" title="Rescan definition files and plugins" aria-label="Rescan definition files and plugins" onClick={() => post({ type: 'defAction', action: 'refresh' })}>
           <Icon name="refresh" />
         </button>
       </div>
       <label class="search">
         <Icon name="search" />
-        <input placeholder="Filter subagents" value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
+        <input placeholder="Filter subagents" aria-label="Filter subagents" value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
       </label>
-      <div class="run-list" tabIndex={0} onKeyDown={onKey} role="listbox">
-        {DEF_SOURCES.map((src) => {
-          const list = shown.filter((d) => d.source === src);
-          if (!list.length) return null;
-          return (
-            <>
-              <div class="group-head" title={SOURCE_HELP[src]}>
+      {ordered.length ? (
+        <div class="run-list" {...listbox}>
+          {groups.map(({ src, list }) => (
+            <div key={src} role="group" aria-labelledby={`def-group-${src}`}>
+              <div class="group-head" id={`def-group-${src}`} role="presentation" title={SOURCE_HELP[src]}>
                 <span class="ellipsis">{GROUP_LABEL[src]}</span>
                 <span class="grow" />
                 <span class="count-plain">{list.length}</span>
               </div>
               {list.map((d) => (
-                <DefCard def={d} selected={sameDef(d, ui.def)} onClick={() => props.onSelect(refOf(d))} />
+                <DefCard key={defKey(d)} def={d} selected={d === activeDef} onClick={() => props.onSelect(refOf(d))} />
               ))}
-            </>
-          );
-        })}
-        {!shown.length && <div class="muted pad">{defs.length ? 'No subagents match.' : 'Loading…'}</div>}
-      </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div class="run-list">
+          <div class="muted pad">{defs.length ? 'No subagents match.' : 'Loading…'}</div>
+        </div>
+      )}
     </>
   );
 }
@@ -113,7 +121,14 @@ export function DefinitionList(props: { defs: AgentDefinition[]; ui: UiState; on
 function DefCard({ def: d, selected, onClick }: { def: AgentDefinition; selected: boolean; onClick: () => void }) {
   const u = d.usage;
   return (
-    <div class={`run-card ${selected ? 'selected' : ''} ${d.shadowedBy ? 'dim' : ''}`} onClick={onClick} role="option" aria-selected={selected} title={firstLine(d.description) || d.name}>
+    <div
+      id={optionId('def', defKey(d))}
+      class={`run-card ${selected ? 'selected' : ''} ${d.shadowedBy ? 'dim' : ''}`}
+      onClick={onClick}
+      role="option"
+      aria-selected={selected}
+      title={firstLine(d.description) || d.name}
+    >
       <div class="run-card-top">
         <ColorDot def={d} />
         <span class="run-card-name">{shortName(d)}</span>
@@ -188,7 +203,17 @@ export function DefinitionsOverview({ defs, projectScope, onSelect }: { defs: Ag
               {defs.map((d) => (
                 <tr class={d.shadowedBy ? 'dim' : ''} onClick={() => onSelect(refOf(d))} title={d.display ?? d.name}>
                   <td class="ellipsis">
-                    <ColorDot def={d} /> <strong>{d.name}</strong>
+                    <ColorDot def={d} />{' '}
+                    <button
+                      type="button"
+                      class="row-link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelect(refOf(d));
+                      }}
+                    >
+                      {d.name}
+                    </button>
                   </td>
                   <td>
                     <span class="chip">{DEF_SOURCE_LABEL[d.source]}</span> <Flags def={d} />
@@ -206,12 +231,16 @@ export function DefinitionsOverview({ defs, projectScope, onSelect }: { defs: Ag
                   <td class="ellipsis muted desc-cell">{firstLine(d.description)}</td>
                   <td class="row-actions">
                     {d.path && (
-                      <button class="icon-btn" title={d.source === 'plugin' ? 'Open (read-only)' : 'Open the definition file'} onClick={(e) => (e.stopPropagation(), post({ type: 'defAction', action: 'open', ...refOf(d) }))}>
+                      <button
+                        class="icon-btn"
+                        title={d.source === 'plugin' ? 'Open (read-only)' : 'Open the definition file'}
+                        aria-label={`Open ${d.name}${d.source === 'plugin' ? ' (read-only)' : ''}`}
+                        onClick={(e) => (e.stopPropagation(), post({ type: 'defAction', action: 'open', ...refOf(d) }))}>
                         <Icon name="go-to-file" />
                       </button>
                     )}
                     {d.editable && d.path && (
-                      <button class="icon-btn danger" title="Delete (moves the file to the trash, after confirmation)" onClick={(e) => (e.stopPropagation(), post({ type: 'defAction', action: 'delete', ...refOf(d) }))}>
+                      <button class="icon-btn danger" title="Delete (moves the file to the trash, after confirmation)" aria-label={`Delete ${d.name}`} onClick={(e) => (e.stopPropagation(), post({ type: 'defAction', action: 'delete', ...refOf(d) }))}>
                         <Icon name="trash" />
                       </button>
                     )}
@@ -378,12 +407,14 @@ export function DefinitionPanel(props: {
               {recent.map((a) => {
                 const end = a.endedAt ?? (a.status === 'running' ? now : a.lastActivity);
                 return (
-                  <li onClick={() => props.onAgent({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId })} title={`${a.label} · ${a.agentId}`}>
-                    <span class={`dot tone-${AGENT_STATUS[a.status].tone} ${a.status === 'running' ? 'pulse' : ''}`} />
-                    <span class="ellipsis grow">{a.label}</span>
-                    <span class="muted">{AGENT_STATUS[a.status].label}</span>
-                    <span class="muted num">{a.startedAt && end ? fmtDuration(end - a.startedAt) : ''}</span>
-                    <CostBadge cost={a.cost} />
+                  <li key={`${a.sessionId}/${a.agentId}`}>
+                    <button type="button" class="row-btn" onClick={() => props.onAgent({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId })} title={`${a.label} · ${a.agentId}`}>
+                      <Dot class={`tone-${AGENT_STATUS[a.status].tone} ${a.status === 'running' ? 'pulse' : ''}`} decorative />
+                      <span class="ellipsis grow">{a.label}</span>
+                      <span class="muted">{AGENT_STATUS[a.status].label}</span>
+                      <span class="muted num">{a.startedAt && end ? fmtDuration(end - a.startedAt) : ''}</span>
+                      <CostBadge cost={a.cost} />
+                    </button>
                   </li>
                 );
               })}

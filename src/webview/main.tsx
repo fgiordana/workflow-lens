@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   AgentDefinition,
   AgentDetail,
@@ -17,6 +17,7 @@ import type {
 } from '../shared/protocol';
 import { runAgentRef, sameRef } from '../shared/protocol';
 import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
+import { inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
@@ -112,6 +113,9 @@ function App() {
   const wanted: AgentRef | null = inspectingRun && run && ui.agentKey ? runAgentRef(run, ui.agentKey) : ui.section === 'agents' ? (ui.agentRef ?? null) : null;
   const wantedKey = JSON.stringify(wanted);
   useEffect(() => post({ type: 'selectAgent', ref: wanted }), [wantedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // When the wanted agent was asked for (the host may never answer, e.g. for a stale reference).
+  const asked = useRef({ key: '', at: 0 });
+  if (asked.current.key !== wantedKey) asked.current = { key: wantedKey, at: Date.now() };
   const wantedTask: TaskRef | null = ui.section === 'tasks' ? (ui.task ?? null) : null;
   const taskKey = JSON.stringify(wantedTask);
   useEffect(() => post(wantedTask ? { type: 'selectTask', ...wantedTask } : { type: 'selectTask', sessionId: null }), [taskKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -136,6 +140,7 @@ function App() {
 
   const clock = now + skew;
   const shown = detail && sameRef(detail.ref, wanted) ? detail : null;
+  const phase = inspectorPhase(shown, Date.now() - asked.current.at);
   const running: Record<Section, number> = {
     runs: runs.filter(isRunActive).length,
     tasks: tasks.filter((t) => t.status === 'running').length,
@@ -149,8 +154,8 @@ function App() {
   };
   const inspector = (full: boolean, onClose: () => void) => (
     <Inspector
-      detail={shown?.detail ?? null}
-      loading={!shown}
+      detail={phase === 'ready' ? (shown?.detail ?? null) : null}
+      loading={phase === 'loading'}
       now={clock}
       tab={ui.inspectorTab}
       onTab={(t) => setUi({ inspectorTab: t })}
@@ -227,7 +232,7 @@ function App() {
   return (
     <ShowCost.Provider value={showCost}>
       <div class={`app section-${ui.section} ${inspectingRun ? 'inspecting' : ''}`}>
-        <aside class="sidebar">
+        <aside class="sidebar" aria-label="Workflow Lens">
           <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} />
           {list}
         </aside>

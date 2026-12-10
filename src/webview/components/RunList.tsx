@@ -1,7 +1,9 @@
 import type { RunView } from '../../shared/protocol';
 import { fmtDuration, fmtTokens } from '../../shared/format';
+import { optionId } from '../a11y';
+import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
-import { RUN_STATUS } from './common';
+import { Dot, RUN_STATUS } from './common';
 import { CostBadge } from './Cost';
 import { ListControls } from './Sidebar';
 
@@ -20,22 +22,27 @@ export function RunList(props: { runs: RunView[]; ui: UiState; now: number; onUi
   const { runs, ui, now } = props;
   const shown = filterRuns(runs, ui);
   const counts = { active: runs.filter(isActive).length, finished: runs.filter((r) => !isActive(r)).length, all: runs.length };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const i = shown.findIndex((r) => r.runId === ui.runId);
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) props.onSelect(next.runId);
-  };
+  const listbox = useListbox({
+    prefix: 'run',
+    label: 'Workflow runs',
+    keys: shown.map((r) => r.runId),
+    active: ui.runId,
+    onSelect: (i) => props.onSelect(shown[i].runId),
+  });
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter runs" onUi={props.onUi} />
-      <div class="run-list" tabIndex={0} onKeyDown={onKey} role="listbox">
-        {shown.map((r) => (
-          <RunCard run={r} now={now} selected={r.runId === ui.runId} onClick={() => props.onSelect(r.runId)} />
-        ))}
-        {!shown.length && <div class="muted pad">{runs.length ? 'No runs match.' : 'No workflow runs yet.'}</div>}
-      </div>
+      {shown.length ? (
+        <div class="run-list" {...listbox}>
+          {shown.map((r) => (
+            <RunCard key={r.runId} run={r} now={now} selected={r.runId === ui.runId} onClick={() => props.onSelect(r.runId)} />
+          ))}
+        </div>
+      ) : (
+        <div class="run-list">
+          <div class="muted pad">{runs.length ? 'No runs match.' : 'No workflow runs yet.'}</div>
+        </div>
+      )}
     </>
   );
 }
@@ -46,9 +53,9 @@ function RunCard({ run: r, now, selected, onClick }: { run: RunView; now: number
   const total = Math.max(1, r.totals.agentsTotal);
   const seg = (st: string[]) => r.agents.filter((a) => st.includes(a.status)).length / total;
   return (
-    <div class={`run-card ${selected ? 'selected' : ''}`} onClick={onClick} role="option" aria-selected={selected}>
+    <div id={optionId('run', r.runId)} class={`run-card ${selected ? 'selected' : ''}`} onClick={onClick} role="option" aria-selected={selected}>
       <div class="run-card-top">
-        <span class={`dot tone-${s.tone} ${r.status === 'running' ? 'pulse' : ''}`} title={s.label} />
+        <Dot class={`tone-${s.tone} ${r.status === 'running' ? 'pulse' : ''}`} title={s.label} decorative />
         <span class="run-card-name">{r.name}</span>
         <span class="run-card-time">{elapsed}</span>
       </div>
@@ -60,7 +67,7 @@ function RunCard({ run: r, now, selected, onClick }: { run: RunView; now: number
         <span>{fmtTokens(r.totals.tokens.output)} out</span>
         <CostBadge cost={r.totals.cost} />
       </div>
-      <div class="mini-progress" title={`${r.totals.agentsDone}/${r.totals.agentsTotal} agents done`}>
+      <div class="mini-progress" title={`${r.totals.agentsDone}/${r.totals.agentsTotal} agents done`} aria-hidden="true">
         <span class="seg tone-bg-ok" style={{ width: `${seg(['done', 'cached']) * 100}%` }} />
         <span class="seg tone-bg-run" style={{ width: `${seg(['running']) * 100}%` }} />
         <span class="seg tone-bg-err" style={{ width: `${seg(['failed']) * 100}%` }} />

@@ -3,6 +3,8 @@ import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { bridgeBadge } from '../../shared/bridge';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
+import { buttonProps } from '../a11y';
+import { onTablistKey } from '../hooks';
 import { ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
@@ -94,7 +96,7 @@ export function RunPanel(props: {
         ))}
       </header>
 
-      <nav class="tabs" role="tablist">
+      <nav class="tabs" role="tablist" aria-label="Run views" onKeyDown={onTablistKey}>
         <button role="tab" aria-selected={ui.tab === 'timeline'} class={ui.tab === 'timeline' ? 'on' : ''} onClick={() => props.onUi({ tab: 'timeline' })}>
           <Icon name="graph-line" /> Timeline
         </button>
@@ -262,7 +264,7 @@ function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span
   if (a.cached) {
     const ran = a.startedAt && a.endedAt ? fmtDuration(a.endedAt - a.startedAt) : '';
     return (
-      <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+      <div class={`tl-row ${props.selected ? 'selected' : ''}`} {...buttonProps(props.onClick)} aria-pressed={props.selected}>
         <div class="tl-cols">
           <span class="tl-label">
             <AgentIcon status={a.status} />
@@ -285,7 +287,7 @@ function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span
   const width = Math.max(0.6, ((end - start) / span) * 100);
   const quiet = a.status === 'running' && a.lastActivity ? now - a.lastActivity : 0;
   return (
-    <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+    <div class={`tl-row ${props.selected ? 'selected' : ''}`} {...buttonProps(props.onClick)} aria-pressed={props.selected}>
       <div class="tl-cols">
         <span class="tl-label" style={indent} title={props.depth ? 'Spawned by the agent above' : undefined}>
           {props.depth ? <Icon name="indent" class="muted" /> : null}

@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'preact';
 import type { AgentStatus, RunStatus, TaskStatus } from '../../shared/protocol';
 
 export const RUN_STATUS: Record<RunStatus, { label: string; icon: string; tone: string }> = {
@@ -38,9 +39,20 @@ export function TaskPill({ status }: { status: TaskStatus }) {
   );
 }
 
+/** A codicon. With a `title` it is a labelled image (status icons); without, it is decorative. */
 export function Icon({ name, class: cls, title }: { name: string; class?: string; title?: string }) {
   const [id, mod] = name.split('~');
-  return <i class={`codicon codicon-${id}${mod ? ` codicon-modifier-${mod}` : ''} ${cls ?? ''}`} title={title} aria-hidden={title ? undefined : 'true'} />;
+  const c = `codicon codicon-${id}${mod ? ` codicon-modifier-${mod}` : ''} ${cls ?? ''}`;
+  return title ? <i class={c} title={title} role="img" aria-label={title} /> : <i class={c} aria-hidden="true" />;
+}
+
+/**
+ * A status dot with its `title` as tooltip. It is announced as an image with that label, unless
+ * `decorative` (the same status is already in nearby text) or untitled.
+ */
+export function Dot({ class: cls, title, decorative, style }: { class?: string; title?: string; decorative?: boolean; style?: CSSProperties }) {
+  const c = `dot ${cls ?? ''}`;
+  return title && !decorative ? <span class={c} style={style} title={title} role="img" aria-label={title} /> : <span class={c} style={style} title={title} aria-hidden="true" />;
 }
 
 export function StatusPill({ status }: { status: RunStatus }) {
