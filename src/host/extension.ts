@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
 import { fmtCostShort, fmtDuration } from '../shared/format';
+import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
@@ -38,7 +39,16 @@ export function activate(ctx: vscode.ExtensionContext) {
   });
 
   const store = new WorkflowStore(storeOpts());
-  const control = new ControlClient(workspaceRoot ?? process.cwd());
+  // Requests go to the workspace folder of each run's project; the bridge key and claims live in
+  // Claude's config folder (the parent of the projects folder, as for live sessions).
+  // The hook bridge scripts ship in the extension's bridge/ folder; the installer copies them.
+  const control = new ControlClient({
+    configDir: () => path.dirname(projectsDir()),
+    projectsDir,
+    extensionPath: ctx.extensionPath,
+    version: String(ctx.extension?.packageJSON?.version ?? '0.0.0'),
+    memento: ctx.globalState,
+  });
   const tree = new RunsTree(store, showCost);
   const tasksTree = new TasksTree(store, showCost);
   const agentsTree = new AgentsTree(store, showCost);
@@ -78,6 +88,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     initialized = true;
   };
   store.on('change', onChange);
+  // Request states and the bridge's health (settings files changed, install, update).
+  ctx.subscriptions.push(control.onDidChange(() => updateStatusBar(store.getSnapshot())));
   store.start();
   onChange();
   // Elapsed times in the trees tick while something runs.
@@ -105,13 +117,33 @@ export function activate(ctx: vscode.ExtensionContext) {
     const parts = [active.length ? plural(active.length, 'workflow') : '', agents ? plural(agents, 'agent') : '', tasks ? plural(tasks, 'task') : ''].filter(Boolean);
     status.text = parts.length ? `$(sync~spin) ${parts.join(' · ')}${stalled ? ` $(warning) ${stalled}` : ''}` : '$(type-hierarchy) Workflows';
     const md = new vscode.MarkdownString();
+    // Icons on before any text is appended, so appendText escapes them in names and reasons.
+    md.supportThemeIcons = true;
     md.appendMarkdown('**Workflow Lens**\n\n');
-    for (const r of runs.slice(0, 8)) md.appendMarkdown(`- ${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}\n`);
+    for (const r of runs.slice(0, 8)) {
+      // Run names come from workflow scripts: text, never markdown (the tooltip enables one command link).
+      md.appendMarkdown('- ');
+      md.appendText(`${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}`);
+      md.appendMarkdown('\n');
+    }
     if (loose.length || tasks) md.appendMarkdown(`\n${plural(loose.length, 'agent')} and ${plural(tasks, 'background task')} running outside workflows\n`);
     if (showCost() && (active.length || loose.length)) {
       const cost = fmtCostShort(sumCosts([...active.map((r) => r.totals.cost), ...loose.map((a) => a.cost)]));
       if (cost) md.appendMarkdown(`\nActive work so far: ${cost} (estimate at API list prices)\n`);
     }
+    const bridge = control.bridgeInfo();
+    if (bridge.state && bridge.state !== 'installed') {
+      const badge = bridgeBadge(bridge);
+      md.appendMarkdown(`\n---\n\n$(${badge.icon}) `);
+      md.appendText(`Hook bridge ${bridge.state}${bridge.reason ? `: ${bridge.reason}` : ''}. `);
+      md.appendMarkdown(`[${badge.verb} the hook bridge…](command:workflowLens.installBridge)\n`);
+    }
+    if (bridge.warning) {
+      md.appendMarkdown(`\n${bridge.state === 'installed' ? '---\n\n' : ''}$(info) `);
+      md.appendText(`Hook bridge: ${bridge.warning}.`);
+      md.appendMarkdown('\n');
+    }
+    md.isTrusted = { enabledCommands: ['workflowLens.installBridge'] };
     status.tooltip = md;
     status.show();
   }
@@ -227,6 +259,10 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (ref) showPanel(ref.scope === 'run' ? { section: 'runs', runId: ref.runId, agentKey: ref.agentKey } : { section: 'agents', ref });
       else showPanel({ section: 'agents' });
     }),
+    vscode.commands.registerCommand('workflowLens.installBridge', (arg?: unknown) =>
+      control.installBridge({ update: !!arg && typeof arg === 'object' && (arg as { update?: unknown }).update === true }),
+    ),
+    vscode.commands.registerCommand('workflowLens.uninstallBridge', () => control.uninstallBridge()),
     vscode.commands.registerCommand('workflowLens.stopRun', manage('stop')),
     vscode.commands.registerCommand('workflowLens.resumeRun', manage('resume')),
     vscode.commands.registerCommand('workflowLens.restartRun', manage('restart')),

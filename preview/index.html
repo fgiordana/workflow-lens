@@ -78,7 +78,7 @@
     getState: () => state,
     setState: (s) => { state = s; },
     postMessage: (m) => {
-      if (m.type === 'ready') send({ type: 'state', runs, tasks, agents, sessions, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, showCost: q.get('cost') !== 'off', now: Date.now() });
+      if (m.type === 'ready') send({ type: 'state', runs, tasks, agents, sessions, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: !['off', 'broken'].includes(q.get('bridge')), state: q.get('bridge') || 'installed', detail: '.claude/settings.local.json', reason: q.get('bridge') === 'outdated' ? 'version 0.1.0 is installed; this extension has 0.2.0' : q.get('bridge') === 'broken' ? 'the FileChanged hook runs ~/.claude/workflow-lens/bridge/hook.mjs, which does not exist' : undefined }, showCost: q.get('cost') !== 'off', now: Date.now() });
       if (m.type === 'ready') send({ type: 'definitions', defs, projectScope: true });
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'session') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.sessionDetails || {})[`${m.ref.sessionId}/${m.ref.agentId}`] || null }), 10);

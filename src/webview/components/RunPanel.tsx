@@ -1,5 +1,6 @@
 import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
 import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
+import { bridgeBadge } from '../../shared/bridge';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
 import { ResultView } from '../markdown';
@@ -129,13 +130,14 @@ export function RunPanel(props: {
 }
 
 function BridgeBadge({ bridge }: { bridge: BridgeInfo }) {
-  return bridge.installed ? (
-    <span class="bridge ok" title={`Hook bridge installed (${bridge.detail}). Actions are sent to Claude directly.`}>
-      <Icon name="plug" /> Bridge
+  const b = bridgeBadge(bridge);
+  return b.state === 'installed' ? (
+    <span class="bridge ok" title={b.title}>
+      <Icon name={b.icon} /> {b.label}
     </span>
   ) : (
-    <button class="bridge off" title={`${bridge.detail}. Actions open the Claude chat with the request prefilled. Click for setup.`} onClick={() => post({ type: 'openBridgeDocs' })}>
-      <Icon name="debug-disconnect" /> Bridge off
+    <button class={`bridge off ${b.state}`} title={b.title} onClick={() => post({ type: 'installBridge' })}>
+      <Icon name={b.icon} /> {b.label}
     </button>
   );
 }
