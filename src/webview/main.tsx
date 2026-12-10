@@ -30,6 +30,8 @@ import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
 import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
+import { HealthList, HealthMain, healthUi } from './components/Health';
+import { healthBadgeCount, type HealthView } from '../shared/health';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
@@ -58,6 +60,7 @@ function App() {
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
   const [projectScope, setProjectScope] = useState(false);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
+  const [health, setHealth] = useState<HealthView | null>(null);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const appRef = useRef<HTMLDivElement>(null);
@@ -104,6 +107,8 @@ function App() {
       } else if (m.type === 'skills') {
         setSkills(Array.isArray(m.skills) ? m.skills : []);
         setProjectScope(!!m.projectScope);
+      } else if (m.type === 'health') {
+        setHealth(m.view ?? null);
       } else if (m.type === 'select') {
         const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : m.def ? 'defs' : m.skill ? 'skills' : 'runs');
         if (section === 'defs') setUi({ section, def: m.def ?? null });
@@ -155,10 +160,15 @@ function App() {
       else if (ui.section === 'tasks' && ui.task) setUi({ task: null });
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
       else if (ui.section === 'skills' && ui.skill) setUi({ skill: null });
+      else if (ui.section === 'health') {
+        const h = healthUi(ui);
+        const key = h.tab === 'problems' ? 'problem' : h.tab === 'hooks' ? 'hook' : 'server';
+        if (h[key]) setUi({ health: { ...h, [key]: null } });
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.health, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
@@ -178,8 +188,9 @@ function App() {
     agents: agents.filter((a) => a.status === 'running').length,
     defs: 0,
     skills: 0,
+    health: healthBadgeCount(health),
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length };
+  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length, health: health?.totals.groups ?? 0 };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
     const def = defForType(defs, type);
@@ -267,6 +278,9 @@ function App() {
         Agents Claude starts with the Agent tool (outside workflows) appear here, foreground and background.
       </Empty>
     );
+  } else if (ui.section === 'health') {
+    list = <HealthList view={health} ui={ui} onUi={setUi} now={clock} />;
+    main = <HealthMain view={health} ui={ui} onUi={setUi} now={clock} />;
   } else {
     list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
     main = run ? (

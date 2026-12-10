@@ -238,6 +238,12 @@
         "command": "workflowLens.uninstallBridge",
         "title": "Uninstall Hook Bridge…",
         "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.showHealth",
+        "title": "Show Health (Problems, Hooks, MCP)",
+        "category": "Workflow Lens",
+        "icon": "$(pulse)"
       }
     ],
     "menus": {

@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import { attachHealth, onHealthMessage } from './health';
 
 export interface PanelSelect {
   section?: Section;
@@ -100,6 +101,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
+    this.disposables.push(attachHealth(this.panel, (view) => this.post({ type: 'health', view })));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -501,6 +503,11 @@ export class DashboardPanel implements vscode.Disposable {
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
+      case 'healthView':
+      case 'healthAction':
+        // Validated and resolved by the Health model (src/host/health.ts).
+        onHealthMessage(m);
+        break;
     }
   }
 

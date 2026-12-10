@@ -631,7 +631,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'health';
 
 export interface TaskRef {
   sessionId: string;
@@ -677,7 +677,9 @@ export type HostToWebview =
   /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** The Health section (Problems / Hooks / MCP), sent while it is shown and when it changes. */
+  | { type: 'health'; view: import('./health').HealthView };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -707,7 +709,11 @@ export type WebviewToHost =
   | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
-  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** The Health section opened (with its scope), changed scope, or closed (visible: false); the host scans only while it is shown. */
+  | { type: 'healthView'; visible: boolean; days?: number; allProjects?: boolean }
+  /** A Health action; ids are the host's own (it resolves them, asks where and confirms settings edits). */
+  | ({ type: 'healthAction' } & import('./health').HealthAction);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key
