@@ -252,3 +252,10 @@ export function bucketUsd(model: string, f: BucketFlags, t: BucketTokens, table:
 }
 
 export const KIND_LABEL: Record<SpendKind, string> = { main: 'Main conversations', workflow: 'Workflows', agent: 'Agents' };
+
+/** The stored budget notices worth keeping: those of the current day, week and month. */
+export function currentBudgetNotices(keys: unknown, today: string): string[] {
+  if (!Array.isArray(keys)) return [];
+  const current = BUDGET_PERIODS.map((p) => `${p}:${periodKey(p, today)}@`);
+  return keys.filter((k): k is string => typeof k === 'string' && current.some((c) => k.startsWith(c)));
+}
