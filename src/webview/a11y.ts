@@ -117,3 +117,34 @@ export function inspectorPhase(reply: { detail: unknown } | null, waitedMs: numb
   if (reply) return reply.detail ? 'ready' : 'missing';
   return waitedMs >= timeoutMs ? 'missing' : 'loading';
 }
+
+// ---------------------------------------------------------------- resizable sidebar
+
+export const SIDEBAR_MIN = 200;
+export const SIDEBAR_MAX = 640;
+/** Width always left for the main area, so a wide sidebar can't squeeze the dashboard away. */
+export const MAIN_MIN = 360;
+
+/** Clamps a sidebar width (px) to [SIDEBAR_MIN, min(SIDEBAR_MAX, viewport - MAIN_MIN)], rounded. */
+export function clampSidebarWidth(width: number, viewport: number): number {
+  const max = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, viewport - MAIN_MIN));
+  if (!Number.isFinite(width)) return width > 0 ? max : SIDEBAR_MIN;
+  return Math.round(Math.min(max, Math.max(SIDEBAR_MIN, width)));
+}
+
+/** New width for a key on the sidebar separator (arrows: 16 px, Shift: 64 px; Home/End: limits), or null for other keys. */
+export function sidebarKeyWidth(key: string, shift: boolean, current: number, viewport: number): number | null {
+  const step = shift ? 64 : 16;
+  switch (key) {
+    case 'ArrowLeft':
+      return clampSidebarWidth(current - step, viewport);
+    case 'ArrowRight':
+      return clampSidebarWidth(current + step, viewport);
+    case 'Home':
+      return clampSidebarWidth(SIDEBAR_MIN, viewport);
+    case 'End':
+      return clampSidebarWidth(Infinity, viewport);
+    default:
+      return null;
+  }
+}

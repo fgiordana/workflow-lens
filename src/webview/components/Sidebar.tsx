@@ -1,5 +1,7 @@
-import type { ComponentChildren } from 'preact';
+import type { ComponentChildren, RefObject } from 'preact';
+import { useState } from 'preact/hooks';
 import type { Section, SessionView } from '../../shared/protocol';
+import { SIDEBAR_MIN, clampSidebarWidth, sidebarKeyWidth } from '../a11y';
 import { onTablistKey } from '../hooks';
 import type { UiState } from '../vscode';
 import { CostBadge } from './Cost';
@@ -36,6 +38,73 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
         ))}
       </div>
     </>
+  );
+}
+
+/**
+ * Draggable separator on the sidebar's right edge (also keyboard-operable: arrows, Shift+arrows,
+ * Home/End; double-click resets). While dragging, the width is written straight to the app's
+ * `--sidebar-w` so the whole UI doesn't re-render on every pointer move; `onWidth` commits it.
+ */
+export function SidebarResizer(props: { appRef: RefObject<HTMLElement | null>; width?: number; onWidth: (w: number | undefined) => void }) {
+  const [dragging, setDragging] = useState(false);
+  const current = () => props.appRef.current?.querySelector<HTMLElement>('.sidebar')?.getBoundingClientRect().width ?? props.width ?? 272;
+  const apply = (w: number) => props.appRef.current?.style.setProperty('--sidebar-w', `${w}px`);
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    const startX = e.clientX;
+    const startW = current();
+    let w = startW;
+    el.setPointerCapture(e.pointerId);
+    setDragging(true);
+    document.body.classList.add('resizing-x');
+    const move = (ev: PointerEvent) => {
+      w = clampSidebarWidth(startW + ev.clientX - startX, window.innerWidth);
+      apply(w);
+    };
+    const end = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', end);
+      el.removeEventListener('pointercancel', end);
+      document.body.classList.remove('resizing-x');
+      setDragging(false);
+      if (w !== startW) props.onWidth(w);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    const w = sidebarKeyWidth(e.key, e.shiftKey, current(), window.innerWidth);
+    if (w === null) return;
+    e.preventDefault();
+    apply(w);
+    props.onWidth(w);
+  };
+
+  const now = Math.round(props.width ?? current());
+  return (
+    <div
+      class={`sidebar-resizer${dragging ? ' dragging' : ''}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      aria-valuemin={SIDEBAR_MIN}
+      aria-valuemax={clampSidebarWidth(Infinity, window.innerWidth)}
+      aria-valuenow={now}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onDblClick={() => {
+        props.appRef.current?.style.removeProperty('--sidebar-w');
+        props.onWidth(undefined);
+      }}
+    />
   );
 }
 

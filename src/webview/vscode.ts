@@ -29,6 +29,8 @@ export interface UiState {
   search: string;
   tab: 'timeline' | 'logs' | 'result';
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens';
+  /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
+  sidebarWidth?: number;
 }
 
 const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs'];
@@ -43,6 +45,7 @@ export const loadUiState = (): UiState => {
     ...((api.getState() as Partial<UiState>) ?? {}),
   };
   if (!SECTIONS.includes(s.section)) s.section = 'runs';
+  if (typeof s.sidebarWidth !== 'number' || !Number.isFinite(s.sidebarWidth) || s.sidebarWidth <= 0) delete s.sidebarWidth;
   return s;
 };
 export const saveUiState = (s: UiState) => api.setState(s);

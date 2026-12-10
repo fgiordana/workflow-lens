@@ -40,12 +40,13 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 .tone-bg-err { background: var(--c-err); } .tone-bg-muted { background: color-mix(in srgb, var(--c-muted) 55%, transparent); }
 
 /* layout */
-.app { display: grid; grid-template-columns: 272px minmax(0, 1fr); height: 100vh; }
+.app { --sidebar-default: 272px; display: grid; grid-template-columns: var(--sidebar-w, var(--sidebar-default)) minmax(0, 1fr); height: 100vh; }
 .main { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; height: 100vh; }
 .app.inspecting .main { grid-template-columns: minmax(420px, 1fr) minmax(400px, 46%); }
 
 /* sidebar */
 .sidebar {
+  position: relative; container-type: inline-size;
   display: flex; flex-direction: column; min-height: 0;
   background: var(--vscode-sideBar-background, var(--subtle));
   border-right: 1px solid var(--border);
@@ -83,6 +84,19 @@ code, .mono { font-family: var(--mono); font-size: 0.92em; }
 .sections button:hover { color: var(--vscode-foreground); }
 .sections button.on { background: var(--vscode-editor-background); color: var(--vscode-foreground); box-shadow: 0 0 0 1px var(--border); }
 .sections .section-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Narrow sidebar: unselected tabs show only their icon (label kept for screen readers), so the selected label isn't truncated. */
+@container (max-width: 340px) {
+  .sections button:not(.on) .section-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sections button:not(.on) { flex: 0 0 auto; padding: 5px 8px; }
+}
+@container (max-width: 240px) {
+  .sections button.on .section-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+/* Separator on the sidebar's right edge (drag, arrows, double-click to reset). */
+.sidebar-resizer { position: absolute; top: 0; right: -3px; width: 6px; height: 100%; z-index: 10; cursor: col-resize; touch-action: none; outline: none;
+  transition: background-color 0.1s ease 0.15s; }
+.sidebar-resizer:hover, .sidebar-resizer.dragging, .sidebar-resizer:focus-visible { background: var(--vscode-sash-hoverBorder, var(--accent)); }
+body.resizing-x { cursor: col-resize; user-select: none; }
 .sections .count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; line-height: 15px; font-variant-numeric: tabular-nums;
   background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 .sections .count.live { background: var(--c-run); color: var(--vscode-editor-background); }
@@ -353,8 +367,7 @@ pre.output { flex: 1 1 0; min-height: 180px; overflow: auto; margin-bottom: 0; }
 
 /* narrow layouts */
 @media (max-width: 1100px) {
-  .app { grid-template-columns: 220px minmax(0, 1fr); }
-  .sections .section-label { display: none; }
+  .app { --sidebar-default: 220px; }
   .run-card-meta span:nth-child(3) { display: none; }
   .app.inspecting .main { grid-template-columns: minmax(0, 1fr); }
   .app.inspecting .run { display: none; }
