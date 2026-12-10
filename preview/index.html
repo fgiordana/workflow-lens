@@ -7,7 +7,7 @@
      and VS Code "Dark Modern" / "Light Modern" theme variables. Query params:
      ?run=<runId>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens
      &theme=dark|light&filter=all|active|finished&empty=1
-     &section=runs|tasks|agents&task=<taskId or description>&sagent=<agentId or label> -->
+     &section=runs|tasks|agents|defs&task=<taskId or description>&sagent=<agentId or label>&def=<subagent name> -->
 <link rel="stylesheet" href="../dist/media/codicon.css">
 <link rel="stylesheet" href="../dist/webview.css">
 <style>
@@ -50,7 +50,9 @@
   const q = new URLSearchParams(location.search);
   document.body.className = `${q.get('theme') === 'light' ? 'light vscode-light' : 'dark vscode-dark'}`;
   const fx = q.get('empty') ? { runs: [], details: {}, generatedAt: Date.now() } : await (await fetch('./fixture.json', { cache: 'no-store' })).json();
-  const tasks = fx.tasks || [], agents = fx.agents || [], sessions = fx.sessions || [];
+  const tasks = fx.tasks || [], agents = fx.agents || [], sessions = fx.sessions || [], defs = fx.defs || [];
+  const defQ = q.get('def');
+  const pickDef = defQ ? defs.find((d) => d.name === defQ && !d.shadowedBy) || defs.find((d) => d.name === defQ) : undefined;
   const taskQ = q.get('task'), agentQ2 = q.get('sagent');
   const pickTask = taskQ ? tasks.find((t) => t.id === taskQ || t.description === taskQ) : undefined;
   const flatAgents = (l) => l.flatMap((a) => [a, ...flatAgents(a.children || [])]);
@@ -65,7 +67,8 @@
   const pickAgent = pickRun && agentQ ? pickRun.agents.find((a) => a.key === agentQ || a.label === agentQ) : undefined;
   const send = (m) => window.dispatchEvent(new MessageEvent('message', { data: m }));
   let state = {
-    section: q.get('section') || (pickTask ? 'tasks' : pickSAgent ? 'agents' : 'runs'),
+    section: q.get('section') || (pickTask ? 'tasks' : pickSAgent ? 'agents' : pickDef ? 'defs' : 'runs'),
+    def: pickDef ? { id: pickDef.id, source: pickDef.source, name: pickDef.name } : null,
     task: pickTask ? { sessionId: pickTask.sessionId, taskId: pickTask.id } : null,
     agentRef: pickSAgent ? { scope: 'session', sessionId: pickSAgent.sessionId, agentId: pickSAgent.agentId } : null,
     runId: pickRun && pickRun.runId, agentKey: pickAgent ? pickAgent.key : null,
@@ -76,6 +79,7 @@
     setState: (s) => { state = s; },
     postMessage: (m) => {
       if (m.type === 'ready') send({ type: 'state', runs, tasks, agents, sessions, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, showCost: q.get('cost') !== 'off', now: Date.now() });
+      if (m.type === 'ready') send({ type: 'definitions', defs, projectScope: true });
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'session') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.sessionDetails || {})[`${m.ref.sessionId}/${m.ref.agentId}`] || null }), 10);
       if (m.type === 'selectTask' && m.sessionId) setTimeout(() => send((fx.outputs || {})[`${m.sessionId}/${m.taskId}`] ? { type: 'taskOutput', ...fx.outputs[`${m.sessionId}/${m.taskId}`] } : { type: 'taskOutput', sessionId: m.sessionId, taskId: m.taskId, text: '', size: 0, truncated: false, error: 'No output file in the fixture.' }), 10);

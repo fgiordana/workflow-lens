@@ -17,6 +17,8 @@ export function Inspector(props: {
   onTab: (t: Tab) => void;
   onClose: () => void;
   full?: boolean;
+  /** Opens the subagent definition of an agent type, when there is one. */
+  onAgentType?: (type: string) => void;
 }) {
   const { detail: d, now, tab } = props;
   const cls = `inspector ${props.full ? 'full' : ''}`;
@@ -50,7 +52,14 @@ export function Inspector(props: {
           <div class="insp-name">{d.label}</div>
           <div class="insp-meta">
             {d.phase && <span class="chip">{d.phase}</span>}
-            {d.agentType && <span class="chip">{d.agentType}</span>}
+            {d.agentType &&
+              (props.onAgentType ? (
+                <button class="chip chip-link" title="Show this subagent's definition" onClick={() => props.onAgentType!(d.agentType!)}>
+                  {d.agentType}
+                </button>
+              ) : (
+                <span class="chip">{d.agentType}</span>
+              ))}
             {d.background && <span class="chip" title="Started with run_in_background">background</span>}
             <span>{AGENT_STATUS[d.status].label}</span>
             {d.startedAt && <span>{fmtDuration(end - d.startedAt)}</span>}

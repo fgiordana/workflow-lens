@@ -1,6 +1,7 @@
 import { render } from 'preact';
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import type {
+  AgentDefinition,
   AgentDetail,
   AgentRef,
   BackgroundTaskView,
@@ -14,9 +15,11 @@ import type {
   TaskRef,
 } from '../shared/protocol';
 import { runAgentRef, sameRef } from '../shared/protocol';
+import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { AgentList } from './components/AgentList';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
+import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from './components/Definitions';
 import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
@@ -39,6 +42,8 @@ function App() {
   // The detail / output the host sent last, with the reference it answers (replies can arrive late).
   const [detail, setDetail] = useState<{ ref: AgentRef; detail: AgentDetail | null } | null>(null);
   const [output, setOutput] = useState<TaskOutput | null>(null);
+  const [defs, setDefs] = useState<AgentDefinition[]>([]);
+  const [projectScope, setProjectScope] = useState(false);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const [now, setNow] = useState(Date.now());
@@ -70,9 +75,13 @@ function App() {
         setDetail({ ref: m.ref, detail: m.detail });
       } else if (m.type === 'taskOutput') {
         setOutput(m);
+      } else if (m.type === 'definitions') {
+        setDefs(Array.isArray(m.defs) ? m.defs : []);
+        setProjectScope(!!m.projectScope);
       } else if (m.type === 'select') {
-        const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : 'runs');
-        if (section === 'tasks') setUi({ section, ...(m.task ? { task: m.task } : {}) });
+        const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : m.def ? 'defs' : 'runs');
+        if (section === 'defs') setUi({ section, def: m.def ?? null });
+        else if (section === 'tasks') setUi({ section, ...(m.task ? { task: m.task } : {}) });
         else if (section === 'agents') setUi({ section, ...(m.ref ? { agentRef: m.ref } : {}) });
         else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline' });
         else setUi({ section });
@@ -106,10 +115,15 @@ function App() {
       if (ui.section === 'runs' && ui.agentKey) setUi({ agentKey: null });
       else if (ui.section === 'agents' && ui.agentRef) setUi({ agentRef: null });
       else if (ui.section === 'tasks' && ui.task) setUi({ task: null });
+      else if (ui.section === 'defs' && ui.def) setUi({ def: null });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, setUi]);
+
+  // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
+  const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
+  const defsU = useMemo(() => withUsage(defs, usage), [defs, usage]);
 
   if (!runs) return <Empty icon="loading~spin" title="Loading…" />;
 
@@ -119,8 +133,13 @@ function App() {
     runs: runs.filter(isRunActive).length,
     tasks: tasks.filter((t) => t.status === 'running').length,
     agents: agents.filter((a) => a.status === 'running').length,
+    defs: 0,
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length };
+  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length };
+  const showType = (type: string) => {
+    const def = defForType(defs, type);
+    if (def) setUi({ section: 'defs', def });
+  };
   const inspector = (full: boolean, onClose: () => void) => (
     <Inspector
       detail={shown?.detail ?? null}
@@ -130,12 +149,29 @@ function App() {
       onTab={(t) => setUi({ inspectorTab: t })}
       onClose={onClose}
       full={full}
+      onAgentType={defForType(defs, shown?.detail?.agentType) ? showType : undefined}
     />
   );
 
   let list;
   let main;
-  if (ui.section === 'tasks') {
+  if (ui.section === 'defs') {
+    const def = findDef(defsU, ui.def);
+    list = <DefinitionList defs={defsU} ui={ui} onUi={setUi} onSelect={(r) => setUi({ def: r })} />;
+    main = def ? (
+      <DefinitionPanel
+        def={def}
+        defs={defsU}
+        agents={agents}
+        now={clock}
+        onSelect={(r) => setUi({ def: r })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+        onBack={() => setUi({ def: null })}
+      />
+    ) : (
+      <DefinitionsOverview defs={defsU} projectScope={projectScope} onSelect={(r) => setUi({ def: r })} />
+    );
+  } else if (ui.section === 'tasks') {
     const task = ui.task ? tasks.find((t) => t.sessionId === ui.task!.sessionId && t.id === ui.task!.taskId) : undefined;
     list = <TaskList tasks={tasks} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(t) => setUi({ task: t })} />;
     main = task ? (

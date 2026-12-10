@@ -28,6 +28,7 @@ import type {
 import { addTokens, emptyTokens } from '../shared/protocol';
 import { DEFAULT_PRICES, emptyCost, sumCosts, type PriceTable } from '../shared/pricing';
 import { AgentAccumulator } from './agent';
+import type { AgentListing } from './definitions';
 import { JsonlTail } from './jsonl';
 import { liveSessions, type LiveSession } from './live';
 import { SessionRecord, type SessionAgent } from './session';
@@ -999,6 +1000,20 @@ export class WorkflowStore extends EventEmitter {
       // An Agent-tool agent's result is its final message.
       result: v.status === 'done' && a.acc.lastText ? a.acc.lastText : undefined,
     };
+  }
+
+  /**
+   * The agent types Claude Code offered in the most recent tracked session that recorded a
+   * listing (of `project` when given, a project slug). Undefined when there is none.
+   */
+  agentListing(project?: string): { sessionId: string; listing: AgentListing } | undefined {
+    let best: SessionRecord | undefined;
+    const at = (s: SessionRecord) => s.listing?.at ?? s.lastAt ?? s.fileMtime;
+    for (const s of this.sessions.values()) {
+      if (!s.listing || (project !== undefined && s.project !== project)) continue;
+      if (!best || at(s) > at(best)) best = s;
+    }
+    return best?.listing ? { sessionId: best.sessionId, listing: best.listing } : undefined;
   }
 
   /** Transcript file of a resolved agent reference. */

@@ -1,7 +1,7 @@
 {
   "name": "workflow-lens",
   "displayName": "Workflow Lens",
-  "description": "Monitor, inspect and manage Claude Code workflows, background tasks and agents: live agent timeline, transcripts, tokens, estimated cost, files and one-click stop/resume/restart.",
+  "description": "Monitor, inspect and manage Claude Code workflows, background tasks, agents and subagent definitions: live agent timeline, transcripts, tokens, estimated cost, files, one-click stop/resume/restart, and creating or deleting subagents.",
   "version": "0.1.0",
   "publisher": "local",
   "license": "UNLICENSED",
@@ -43,6 +43,11 @@
           "id": "workflowLens.agents",
           "name": "Agents",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "workflowLens.definitions",
+          "name": "Subagents",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -58,6 +63,10 @@
       {
         "view": "workflowLens.agents",
         "contents": "No agents outside workflows yet.\nAgents Claude starts with the Agent tool, in the foreground or background, appear here with their activity and estimated cost.\n[Open Dashboard](command:workflowLens.openDashboard)"
+      },
+      {
+        "view": "workflowLens.definitions",
+        "contents": "Subagents are the agent types Claude can delegate to.\n[New Subagent](command:workflowLens.newAgentDefinition)\n[Open Dashboard](command:workflowLens.openDashboard)"
       }
     ],
     "commands": [
@@ -137,6 +146,36 @@
         "title": "Show Agent in Dashboard",
         "category": "Workflow Lens",
         "icon": "$(eye)"
+      },
+      {
+        "command": "workflowLens.newAgentDefinition",
+        "title": "New Subagent…",
+        "category": "Workflow Lens",
+        "icon": "$(add)"
+      },
+      {
+        "command": "workflowLens.refreshDefinitions",
+        "title": "Refresh Subagents",
+        "category": "Workflow Lens",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "workflowLens.openAgentDefinition",
+        "title": "Open Subagent Definition",
+        "category": "Workflow Lens",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "workflowLens.deleteAgentDefinition",
+        "title": "Delete Subagent…",
+        "category": "Workflow Lens",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "workflowLens.showDefinition",
+        "title": "Show Subagent in Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(eye)"
       }
     ],
     "menus": {
@@ -170,6 +209,21 @@
           "command": "workflowLens.refresh",
           "when": "view == workflowLens.agents",
           "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.newAgentDefinition",
+          "when": "view == workflowLens.definitions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.refreshDefinitions",
+          "when": "view == workflowLens.definitions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.openDashboard",
+          "when": "view == workflowLens.definitions",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
@@ -272,6 +326,41 @@
           "command": "workflowLens.openTranscript",
           "when": "view == workflowLens.agents && viewItem == agent:standalone",
           "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.openAgentDefinition",
+          "when": "view == workflowLens.definitions && viewItem =~ /^def:(editable|readonly)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.deleteAgentDefinition",
+          "when": "view == workflowLens.definitions && viewItem == def:editable",
+          "group": "inline@2"
+        },
+        {
+          "command": "workflowLens.showDefinition",
+          "when": "view == workflowLens.definitions && viewItem =~ /^def:builtin/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.newAgentDefinition",
+          "when": "view == workflowLens.definitions && viewItem =~ /^defs-group:(project|user)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.showDefinition",
+          "when": "view == workflowLens.definitions && viewItem =~ /^def:/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openAgentDefinition",
+          "when": "view == workflowLens.definitions && viewItem =~ /^def:(editable|readonly)/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.deleteAgentDefinition",
+          "when": "view == workflowLens.definitions && viewItem == def:editable",
+          "group": "2_manage@1"
         }
       ],
       "commandPalette": [
@@ -310,6 +399,10 @@
         {
           "command": "workflowLens.showAgent",
           "when": "false"
+        },
+        {
+          "command": "workflowLens.showDefinition",
+          "when": "false"
         }
       ]
     },
@@ -320,7 +413,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Override the Claude Code projects directory (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). Its parent folder is used as the Claude config folder (open sessions). User (or remote) settings only: a workspace cannot change it."
+          "description": "Override the Claude Code projects directory (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). Its parent folder is used as the Claude config folder: user subagents (<parent>/agents), open sessions and plugin settings. User (or remote) settings only: a workspace cannot change it."
         },
         "workflowLens.showAllProjects": {
           "type": "boolean",
