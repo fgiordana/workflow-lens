@@ -1,10 +1,12 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { LibraryAction, LibraryView } from './library';
 import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
-export type ControlAction = 'stop' | 'resume' | 'restart';
+/** stop / resume / restart: a workflow run. stop-task: a background task or agent (TaskStop). run: a saved workflow. */
+export type ControlAction = 'stop' | 'resume' | 'restart' | 'stop-task' | 'run';
 
 export interface TokenUsage {
   input: number;
@@ -296,17 +298,26 @@ export interface AgentDetail extends AgentSummary {
   files: FileTouch[];
   images: ImageRef[];
   result?: unknown;
+  /** Session agents only: the agent that started it (unset: the session's main thread did). */
+  parentAgentId?: string;
 }
 
 export interface ControlRequestState {
   id: string;
+  /** The run (stop / resume / restart), else ''. */
   runId: string;
   action: ControlAction;
+  /** The run's or saved workflow's name, or the task's label (display only). */
   workflowName: string;
   state: 'queued' | 'delivered' | 'done' | 'failed' | 'timeout' | 'fallback';
   note?: string;
   requestedAt: number;
   updatedAt: number;
+  /** stop-task: the session that started the task or agent, and its id. */
+  sessionId?: string;
+  taskId?: string;
+  /** run: the saved workflow's script. */
+  scriptPath?: string;
 }
 
 /**
@@ -691,6 +702,10 @@ export type HostToWebview =
   | { type: 'contextFile'; id: string; content: import('./context').ContextFileContent | null }
   /** One env value, after the user asked to reveal it (contextAction revealEnv); null when it no longer exists. */
   | { type: 'contextEnvValue'; source: string; key: string; value: string | null }
+  /** The Workflows section's Library (sent while it is shown, when it changes). */
+  | { type: 'library'; view: LibraryView }
+  /** Show the comparison of two runs (chosen with Compare with…). */
+  | { type: 'compare'; runIds: [string, string] }
   /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
   | ({ type: 'code' } & CodeUpdate);
 
@@ -733,6 +748,17 @@ export type WebviewToHost =
   | { type: 'contextView'; visible: boolean; folder: string | null; tab: import('./context').ContextTab; selected: string | null }
   /** Context actions; the host re-resolves every id and path from its own scan and confirms deletes itself. */
   | ({ type: 'contextAction'; folder: string | null } & import('./context').ContextActionMsg)
+  /** Stop a running background command or Monitor, or a background agent (the host re-resolves it and confirms). */
+  | { type: 'stopTask'; sessionId: string; taskId: string }
+  | { type: 'stopAgent'; sessionId: string; agentId: string }
+  /** The Library is shown (the host scans and keeps it current) or hidden. */
+  | { type: 'libraryVisible'; visible: boolean }
+  /** A Library action on a script (by id; the host resolves it again in its own scan and confirms runs). */
+  | { type: 'libraryAction'; action: LibraryAction; scriptId: string; otherId?: string }
+  /** Pick a run to compare this one with (quick pick). */
+  | { type: 'compareRuns'; runId: string }
+  /** Open the diff editor on two runs' results or logs. */
+  | { type: 'diffRuns'; runIds: [string, string]; what: 'result' | 'logs' }
   /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
   | ({ type: 'code' } & CodeRequest);
 
