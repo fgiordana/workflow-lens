@@ -258,6 +258,40 @@
         "icon": "$(graph)"
       },
       {
+        "command": "workflowLens.stopTask",
+        "title": "Stop Background Task…",
+        "category": "Workflow Lens",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "workflowLens.stopAgent",
+        "title": "Stop Background Agent…",
+        "category": "Workflow Lens",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "workflowLens.runSavedWorkflow",
+        "title": "Run Saved Workflow…",
+        "category": "Workflow Lens",
+        "icon": "$(play)"
+      },
+      {
+        "command": "workflowLens.compareRuns",
+        "title": "Compare Runs…",
+        "category": "Workflow Lens",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "workflowLens.libraryAction",
+        "title": "Library Action",
+        "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.diffRuns",
+        "title": "Diff Run Results or Logs",
+        "category": "Workflow Lens"
+      },
+      {
         "command": "workflowLens.showPullRequests",
         "title": "Show Pull Requests and Commits",
         "category": "Workflow Lens",
@@ -529,6 +563,16 @@
           "command": "workflowLens.deleteSkill",
           "when": "view == workflowLens.skills && viewItem == skill:editable",
           "group": "2_manage@1"
+        },
+        {
+          "command": "workflowLens.stopTask",
+          "when": "view == workflowLens.tasks && viewItem == task:running",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "workflowLens.compareRuns",
+          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "group": "1_open@5"
         }
       ],
       "commandPalette": [
@@ -574,6 +618,14 @@
         },
         {
           "command": "workflowLens.showSkill",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.libraryAction",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.diffRuns",
           "when": "false"
         }
       ]

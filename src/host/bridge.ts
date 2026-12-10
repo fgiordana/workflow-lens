@@ -3,7 +3,11 @@
 // send(): picks the workspace folder of the run's project and the Claude session that should act
 // (Stop: the session that launched the run; Resume / Restart: that session unless it is known to be
 // closed, then any live session of the project), signs the request and appends it to
-// <folder>/.workflow-requests.jsonl.
+// <folder>/.workflow-requests.jsonl. stopTask() asks the session that started a background task or
+// agent to stop it (TaskStop); runSaved() asks any open session of the project to run a saved
+// workflow. Args (restart, run) are written to a file in the private <config>/workflow-lens/args/
+// and the request carries its id and SHA-256, never the args themselves; the file is removed once
+// the request is done or failed (one that went to the prefilled chat keeps it, for a day).
 // While a request is in flight (and only then) the folder's acks file is polled. When no hook
 // claims the request before the bridge timeout, the extension claims it itself, which no hook can
 // then do, writes a signed cancel record and falls back to the prefilled chat, so a request is never
@@ -14,10 +18,14 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BridgeInfo, ControlAction, ControlRequestState, RunView } from '../shared/protocol';
-import type { BridgeRecord } from '../../bridge/lib.mjs';
+import { projectWorkflowsDir } from '../../bridge/claude-layout.mjs';
+import type { BridgeRecord, RequestFields } from '../../bridge/lib.mjs';
 import { bridgeHealth, folderHealth, managedSettingsFiles, sourceStamp, type FolderHealth, type HealthCtx, type Stamp } from './bridgeInstall';
 import {
   ANY_SESSION,
+  BG_AGENT_RE,
+  BG_TASK_RE,
+  ARGS_NOTE,
   MAX_TTL_MS,
   REQUESTS_FILE,
   RUN_RE,
@@ -27,18 +35,24 @@ import {
   TTL_MARGIN_MS,
   acksPath,
   appendLine,
+  argsPath,
   claim,
   claimAckKey,
   ensureKey,
+  formatArgs,
   openRecord,
   openSafe,
   projectSlug,
   readClaim,
   readKey,
+  removeArgs,
   safeName,
+  safePath,
+  savedWorkflowKind,
   scriptExists,
   signRecord,
   validScriptPath,
+  writeArgs,
 } from '../../bridge/lib.mjs';
 
 export { REQUESTS_FILE };
@@ -77,26 +91,109 @@ export interface RouteInput {
   /** Whether a session belongs to the run's project. */
   inProject: (sessionId: string) => boolean;
 }
-export type Route = { kind: 'send'; root: string; target: string } | { kind: 'fallback'; reason: string } | { kind: 'refuse'; reason: string };
+/** `fallback.root`: the folder is known, but no hook can take the request (args can still be written there). */
+export type Route = { kind: 'send'; root: string; target: string } | { kind: 'fallback'; reason: string; root?: string } | { kind: 'refuse'; reason: string };
 
-export function routeRequest(run: Pick<RunView, 'project' | 'sessionId'>, action: ControlAction, o: RouteInput): Route {
-  const ownerLive = o.live === null ? null : o.live.has(run.sessionId);
-  if (action === 'stop' && ownerLive === false) {
-    return { kind: 'refuse', reason: `the session that started this run (${run.sessionId.slice(0, 8)}) is not open in Claude Code, so the run is not running and there is nothing to stop` };
+/**
+ * Where a request goes. Stop and stop-task: only the session that started the run or task (and
+ * nothing is sent when it is known to be closed). Resume and Restart: that session unless it is
+ * known to be closed, then any live session of the project. Run (a saved workflow): any live
+ * session of the project. `sessionId` is the owner ('' for run).
+ */
+export function routeRequest(t: { project: string; sessionId: string }, action: ControlAction, o: RouteInput): Route {
+  const ownerLive = o.live === null || action === 'run' ? null : o.live.has(t.sessionId);
+  const stops = action === 'stop' || action === 'stop-task';
+  if (stops && ownerLive === false) {
+    const what = action === 'stop' ? 'run' : 'task';
+    return { kind: 'refuse', reason: `the session that started this ${what} (${t.sessionId.slice(0, 8)}) is not open in Claude Code, so the ${what} is not running and there is nothing to stop` };
   }
-  const root = folderForProject(run.project, o.folders);
-  if (!root) return { kind: 'fallback', reason: `this run belongs to the Claude project "${run.project}", which is not a folder of this VS Code window` };
+  const root = folderForProject(t.project, o.folders);
+  if (!root) return { kind: 'fallback', reason: `this ${action === 'stop-task' ? 'task' : action === 'run' ? 'workflow' : 'run'} belongs to the Claude project "${t.project}", which is not a folder of this VS Code window` };
+  if (action === 'run') {
+    if (o.live && ![...o.live].some((s) => o.inProject(s))) return { kind: 'fallback', reason: 'no Claude Code session of this project is open', root };
+    return { kind: 'send', root, target: ANY_SESSION };
+  }
   // Only the session that launched a run can stop it, so while that session may be open (also
   // when open sessions cannot be known) Resume and Restart go to it too: another session could
   // not stop the run first and would launch it a second time next to it.
-  if (action === 'stop' || ownerLive !== false || !o.live) return { kind: 'send', root, target: run.sessionId };
-  if (![...o.live].some((s) => o.inProject(s))) return { kind: 'fallback', reason: 'no Claude Code session of this project is open' };
+  if (stops || ownerLive !== false || !o.live) return { kind: 'send', root, target: t.sessionId };
+  if (![...o.live].some((s) => o.inProject(s))) return { kind: 'fallback', reason: 'no Claude Code session of this project is open', root };
   return { kind: 'send', root, target: ANY_SESSION };
 }
 
 // ------------------------------------------------------------------ prompts and notes
 
-const verb = (a: ControlAction) => (a === 'stop' ? 'Stop' : a === 'resume' ? 'Resume' : 'Restart');
+const VERBS: Record<ControlAction, string> = { stop: 'Stop', resume: 'Resume', restart: 'Restart', 'stop-task': 'Stop', run: 'Run' };
+const verb = (a: ControlAction) => VERBS[a] ?? 'Request';
+export type RunAction = 'stop' | 'resume' | 'restart';
+
+/** A background shell command, Monitor or agent to stop, and the session (and project) that started it. */
+export interface TaskTarget {
+  project: string;
+  sessionId: string;
+  /** `b…` (shell command, Monitor) or `a…` (agent). */
+  taskId: string;
+  /** Shown by VS Code only (never sent). */
+  label: string;
+}
+
+/** A saved workflow to run: its file, the workspace folder whose Claude sessions should run it, and its name. */
+export interface SavedTarget {
+  scriptPath: string;
+  /** The workspace folder (its project's sessions run it). */
+  root: string;
+  /** The name it is run by (user workflows) and shown as: [A-Za-z0-9_.-]. */
+  name: string;
+  kind: 'project' | 'user';
+}
+
+/**
+ * Args as the request passes them: one JSON value, as compact JSON, that fits an args file
+ * (formatArgs: indented, at most MAX_ARGS_BYTES, no overlong line). Returns the compact text, or
+ * throws with a message for the user.
+ */
+export function normalizeArgs(text: string): string {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`the args are not valid JSON (${msg(e)})`);
+  }
+  const out = JSON.stringify(v);
+  if (out === undefined) throw new Error('the args are not a JSON value');
+  formatArgs(out);
+  return out;
+}
+
+/** Why a task cannot be stopped through the bridge at all, or ''. */
+export function checkTask(t: TaskTarget): string {
+  if (!SESSION_RE.test(t.sessionId) || !SLUG_RE.test(t.project)) return 'the task has unexpected identifiers';
+  if (!BG_TASK_RE.test(t.taskId) && !BG_AGENT_RE.test(t.taskId)) return `"${t.taskId.slice(0, 40)}" is not a background task or agent id that TaskStop takes`;
+  return '';
+}
+
+/** Anything at all at that path (a file, a folder, a symlink, even a dangling one). */
+export function pathPresent(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Why a saved workflow cannot be run through the bridge, or '' (the hook's rules). */
+export function checkSaved(w: SavedTarget, configDir: string): string {
+  if (safeName(w.name) !== w.name) return 'its name has characters that cannot be passed to Claude';
+  if (savedWorkflowKind(w.scriptPath, { root: w.root, configDir }) !== w.kind) return `it is not a saved workflow of ${w.kind === 'user' ? 'your user workflows' : 'this project'}, or its path has characters that cannot be passed to Claude`;
+  if (w.kind === 'user') {
+    const stem = path.basename(w.scriptPath).slice(0, -3);
+    if (stem !== w.name) return `Claude Code runs user workflows by name, and the file name (${stem}) differs from the workflow's name`;
+    if (pathPresent(path.join(projectWorkflowsDir(w.root), `${stem}.js`))) return `the project has a workflow of the same name (.claude/workflows/${stem}.js), which would run instead`;
+  }
+  if (!scriptExists(w.scriptPath)) return 'its script no longer exists';
+  return '';
+}
 
 /** Why a run cannot be sent at all, or '' (same rules as the hook applies). */
 export function checkRun(run: RunView, action: ControlAction, projectsDir: string): string {
@@ -108,21 +205,45 @@ export function checkRun(run: RunView, action: ControlAction, projectsDir: strin
   return '';
 }
 
-/** The prefilled-chat text: sanitized exactly like the hook's instruction. */
-export function fallbackPrompt(run: RunView, action: ControlAction, projectsDir: string): string {
+/** How the prefilled chat names an args file (the same words as the hook's instruction). */
+const argsNote = (file: string) => ` ${ARGS_NOTE(file)}`;
+const HEAD = 'Workflow Lens request (from the Workflow Lens UI):';
+
+/** The prefilled-chat text: sanitized exactly like the hook's instruction. `argsFile`: restart with args. */
+export function fallbackPrompt(run: RunView, action: RunAction, projectsDir: string, argsFile?: string): string {
   const id = `"${safeName(run.name)}" (run ${RUN_RE.test(run.runId) ? run.runId : 'unknown'})`;
   const valid = validScriptPath(run.scriptPath, { projectsDir, project: run.project, sessionId: run.sessionId, runId: run.runId });
   const script = valid ? JSON.stringify(run.scriptPath) : '<script path unknown>';
   const task = run.taskId && TASK_RE.test(run.taskId) ? run.taskId : '';
   const session = SESSION_RE.test(run.sessionId) ? run.sessionId : 'unknown';
+  const args = argsFile && safePath(argsFile) ? argsFile : '';
   switch (action) {
     case 'stop':
-      return `Workflow Lens request (from the Workflow Lens UI): stop the workflow ${id} with TaskStop, ${task ? `task_id "${task}"` : 'using the task ID you launched it with'}. Only the session that launched it (${session}) can stop it.`;
+      return `${HEAD} stop the workflow ${id} with TaskStop, ${task ? `task_id "${task}"` : 'using the task ID you launched it with'}. Only the session that launched it (${session}) can stop it.`;
     case 'resume':
-      return `Workflow Lens request (from the Workflow Lens UI): resume the workflow ${id}: Workflow({scriptPath: ${script}, resumeFromRunId: "${run.runId}"}). Stop it first if it is still running.`;
+      return `${HEAD} resume the workflow ${id}: Workflow({scriptPath: ${script}, resumeFromRunId: "${run.runId}"}). Stop it first if it is still running.`;
     case 'restart':
-      return `Workflow Lens request (from the Workflow Lens UI): restart the workflow ${id} from scratch: Workflow({scriptPath: ${script}}). Stop the current run first if it is still running.`;
+      return `${HEAD} restart the workflow ${id} from scratch${args ? ' with the args in the ARGS file below' : ''}: Workflow({scriptPath: ${script}${args ? ', args: ARGS' : ''}}). Stop the current run first if it is still running.${args ? argsNote(args) : ''}`;
   }
+}
+
+/** The prefilled-chat text for stopping a background task or agent (validated id only). */
+export function taskFallbackPrompt(t: TaskTarget): string {
+  const id = BG_TASK_RE.test(t.taskId) || BG_AGENT_RE.test(t.taskId) ? t.taskId : 'unknown';
+  const session = SESSION_RE.test(t.sessionId) ? t.sessionId : 'unknown';
+  const what = BG_AGENT_RE.test(t.taskId) ? 'background agent' : 'background task';
+  return `${HEAD} stop the ${what} "${id}" with TaskStop (task_id "${id}"). Only the session that started it (${session}) can stop it.`;
+}
+
+/** The prefilled-chat text for running a saved workflow (sanitized like the hook's instruction). */
+export function savedFallbackPrompt(w: SavedTarget, configDir: string, argsFile?: string): string {
+  const name = safeName(w.name);
+  const args = argsFile && safePath(argsFile) ? argsFile : '';
+  const call =
+    w.kind === 'user'
+      ? `Workflow({name: "${name}"${args ? ', args: ARGS' : ''}})`
+      : `Workflow({scriptPath: ${savedWorkflowKind(w.scriptPath, { root: w.root, configDir }) === 'project' ? JSON.stringify(w.scriptPath) : '<script path unknown>'}${args ? ', args: ARGS' : ''}})`;
+  return `${HEAD} run the saved workflow "${name}" as a new run: ${call}.${args ? argsNote(args) : ''}`;
 }
 
 const CODE_NOTES: Record<string, string> = {
@@ -135,6 +256,7 @@ const CODE_NOTES: Record<string, string> = {
   'bad-request': 'the hook bridge rejected the request',
   'bad-script-path': "the hook bridge rejected the run's script path",
   'script-not-found': "the run's script no longer exists",
+  'bad-args': 'the hook bridge rejected the args file (changed, missing or unsafe)',
 };
 
 // ------------------------------------------------------------------ acks
@@ -219,13 +341,30 @@ interface Timing {
   claimRetryMs: number;
 }
 
+/** One request to dispatch (see BridgeClient.dispatch). */
+interface Job {
+  state: ControlRequestState;
+  /** Why it cannot be sent at all, or ''. */
+  bad: () => string;
+  route: (inProject: (sessionId: string) => boolean) => Route;
+  /** The Claude project (slug) the request is bound to. */
+  project: string;
+  fields: Pick<RequestFields, 'action' | 'runId' | 'sessionId' | 'workflowName' | 'scriptPath' | 'taskId'>;
+  /** JSON text to pass as args (restart, run). */
+  args?: string;
+  prompt: (argsFile?: string) => string;
+}
+
 interface InFlight {
   state: ControlRequestState;
-  run: RunView;
+  /** The prefilled-chat text if it falls back. */
+  prompt: string;
   root: string;
   /** When the request expires: no hook accepts it after that. */
   expiresAt: number;
   timer?: NodeJS.Timeout;
+  /** Its args file (an id in the private args folder), removed once the request is done or failed. */
+  argsId?: string;
 }
 
 const MAX_STATES = 50;
@@ -320,47 +459,113 @@ export class BridgeClient {
     }
   }
 
-  async send(run: RunView, action: ControlAction): Promise<ControlRequestState> {
-    const now = Date.now();
-    // The raw name is only shown by VS Code; what reaches Claude (request, prompt) is sanitized.
-    const state: ControlRequestState = { id: crypto.randomUUID(), runId: run.runId, action, workflowName: String(run.name ?? '').slice(0, 200), state: 'queued', requestedAt: now, updatedAt: now };
-    this.track(state);
+  /** Stop, resume or restart a run. `opts.args`: restart with these args (JSON text). */
+  async send(run: RunView, action: RunAction, opts: { args?: string } = {}): Promise<ControlRequestState> {
     const projectsDir = this.deps.projectsDir();
-    const bad = checkRun(run, action, projectsDir);
-    if (bad) return this.finish(state, 'failed', bad);
-
-    const live = this.deps.liveSessions();
-    const route = routeRequest(run, action, {
-      folders: this.deps.folders(),
-      live,
-      inProject: (s) => SESSION_RE.test(s) && fs.existsSync(path.join(projectsDir, run.project, `${s}.jsonl`)),
+    // The raw name is only shown by VS Code; what reaches Claude (request, prompt) is sanitized.
+    return this.dispatch({
+      state: this.newState(action, String(run.name ?? ''), { runId: run.runId }),
+      bad: () => checkRun(run, action, projectsDir) || (opts.args !== undefined && action !== 'restart' ? 'only Restart takes args' : ''),
+      route: (inProject) => routeRequest(run, action, { folders: this.deps.folders(), live: this.deps.liveSessions(), inProject }),
+      project: run.project,
+      fields: {
+        action,
+        runId: run.runId,
+        sessionId: run.sessionId,
+        workflowName: safeName(run.name),
+        scriptPath: action === 'stop' ? '' : run.scriptPath!,
+        taskId: run.taskId && TASK_RE.test(run.taskId) ? run.taskId : '',
+      },
+      args: opts.args,
+      prompt: (argsFile) => fallbackPrompt(run, action, projectsDir, argsFile),
     });
+  }
+
+  /** Asks the session that started a background shell command, Monitor or agent to stop it (TaskStop). */
+  async stopTask(t: TaskTarget): Promise<ControlRequestState> {
+    return this.dispatch({
+      state: this.newState('stop-task', t.label || t.taskId, { sessionId: t.sessionId, taskId: t.taskId }),
+      bad: () => checkTask(t),
+      route: (inProject) => routeRequest(t, 'stop-task', { folders: this.deps.folders(), live: this.deps.liveSessions(), inProject }),
+      project: t.project,
+      fields: { action: 'stop-task', runId: '', sessionId: t.sessionId, workflowName: '', scriptPath: '', taskId: t.taskId },
+      prompt: () => taskFallbackPrompt(t),
+    });
+  }
+
+  /** Asks an open session of the folder's project to run a saved workflow as a new run. `opts.args`: JSON text. */
+  async runSaved(w: SavedTarget, opts: { args?: string } = {}): Promise<ControlRequestState> {
+    const configDir = this.deps.configDir();
+    const project = projectSlug(w.root);
+    return this.dispatch({
+      state: this.newState('run', w.name, { scriptPath: w.scriptPath }),
+      bad: () => checkSaved(w, configDir),
+      // The folder was chosen by the user: route to the sessions of its own project.
+      route: (inProject) => routeRequest({ project, sessionId: '' }, 'run', { folders: [w.root, ...this.deps.folders()], live: this.deps.liveSessions(), inProject }),
+      project,
+      fields: { action: 'run', runId: '', sessionId: '', workflowName: safeName(w.name), scriptPath: w.scriptPath, taskId: '' },
+      args: opts.args,
+      prompt: (argsFile) => savedFallbackPrompt(w, configDir, argsFile),
+    });
+  }
+
+  private newState(action: ControlAction, label: string, ids: { runId?: string; sessionId?: string; taskId?: string; scriptPath?: string }): ControlRequestState {
+    const now = Date.now();
+    return { id: crypto.randomUUID(), runId: ids.runId ?? '', action, workflowName: label.slice(0, 200), state: 'queued', requestedAt: now, updatedAt: now, ...(ids.sessionId ? { sessionId: ids.sessionId } : {}), ...(ids.taskId ? { taskId: ids.taskId } : {}), ...(ids.scriptPath ? { scriptPath: ids.scriptPath } : {}) };
+  }
+
+  /**
+   * Checks, routes, writes the args file (when there are args), signs and appends the request, then
+   * follows its acks; or falls back to the prefilled chat, or refuses (nothing is written).
+   */
+  private async dispatch(job: Job): Promise<ControlRequestState> {
+    const { state } = job;
+    const now = state.requestedAt;
+    this.track(state);
+    const bad = job.bad();
+    if (bad) return this.finish(state, 'failed', bad);
+    const projectsDir = this.deps.projectsDir();
+    const route = job.route((s) => SESSION_RE.test(s) && SLUG_RE.test(job.project) && fs.existsSync(path.join(projectsDir, job.project, `${s}.jsonl`)));
     if (route.kind === 'refuse') return this.finish(state, 'failed', route.reason);
-    if (route.kind === 'fallback') return this.fallback(state, run, route.reason);
+    // Args travel in a file in the private <config>/workflow-lens/args/, which the hook checks and
+    // Claude (or the chat) reads.
+    let argsFile: string | undefined;
+    let argsRec = { argsFile: '', argsSha: '' };
+    if (job.args !== undefined) {
+      const configDir = this.deps.configDir();
+      if (!safePath(argsPath(configDir, '00000000-0000-4000-8000-000000000000'))) return this.finish(state, 'failed', "the Claude config folder's path has characters that cannot be shown to Claude, so args cannot be passed");
+      let args: string;
+      try {
+        args = normalizeArgs(job.args);
+        const w = writeArgs(configDir, args);
+        argsFile = w.file;
+        argsRec = { argsFile: w.id, argsSha: w.sha };
+      } catch (e) {
+        return this.finish(state, 'failed', `the args could not be written (${msg(e)})`);
+      }
+    }
+    const prompt = job.prompt(argsFile);
+    if (route.kind === 'fallback') return this.fallback(state, prompt, route.reason);
     const health = this.folderHealth(route.root);
-    if (health.state === 'off') return this.fallback(state, run, `the hook bridge is not installed for ${path.basename(route.root)}`);
+    if (health.state === 'off') return this.fallback(state, prompt, `the hook bridge is not installed for ${path.basename(route.root)}`);
     // Outdated scripts that still read this protocol, or a key that is created below, can still deliver.
-    if (!health.sendable) return this.fallback(state, run, `the hook bridge is ${health.state} for ${path.basename(route.root)}: ${health.reason}`);
+    if (!health.sendable) return this.fallback(state, prompt, `the hook bridge is ${health.state} for ${path.basename(route.root)}: ${health.reason}`);
 
     const configDir = this.deps.configDir();
     let key: Buffer;
     try {
       key = ensureKey(configDir);
     } catch (e) {
-      return this.fallback(state, run, `the bridge key could not be set up (${msg(e)})`);
+      return this.fallback(state, prompt, `the bridge key could not be set up (${msg(e)})`);
     }
     const timeoutMs = Math.max(10, Math.min(this.deps.timeoutMs(), MAX_TTL_MS - TTL_MARGIN_MS));
     const expiresAt = now + timeoutMs + TTL_MARGIN_MS;
     const rec = signRecord(key, 'request', {
       id: state.id,
-      action,
-      runId: run.runId,
-      project: run.project,
-      sessionId: run.sessionId,
+      ...job.fields,
+      project: job.project,
       target: route.target,
-      workflowName: safeName(run.name),
-      scriptPath: action === 'stop' ? '' : run.scriptPath!,
-      taskId: run.taskId && TASK_RE.test(run.taskId) ? run.taskId : '',
+      ...argsRec,
       requestedAt: new Date(now).toISOString(),
       expiresAt: new Date(expiresAt).toISOString(),
     });
@@ -370,9 +575,9 @@ export class BridgeClient {
       appendLine(path.join(route.root, REQUESTS_FILE), JSON.stringify(rec));
     } catch (e) {
       this.dropIdleTails();
-      return this.fallback(state, run, `the request could not be written (${msg(e)})`);
+      return this.fallback(state, prompt, `the request could not be written (${msg(e)})`);
     }
-    const f: InFlight = { state, run, root: route.root, expiresAt };
+    const f: InFlight = { state, prompt, root: route.root, expiresAt, ...(argsRec.argsFile ? { argsId: argsRec.argsFile } : {}) };
     this.inflight.set(state.id, f);
     f.timer = setTimeout(() => void this.onTimeout(f, timeoutMs), timeoutMs);
     this.schedulePoll();
@@ -427,6 +632,7 @@ export class BridgeClient {
       f.timer = setTimeout(() => this.finish(f.state, 'timeout', `no confirmation from Claude after ${Math.round(this.t.deliveredTimeoutMs / 60_000)} min`), this.t.deliveredTimeoutMs);
       return;
     }
+    this.dropArgs(f.state.id);
     this.release(f.state.id);
     const what = `${verb(f.state.action)} "${f.state.workflowName}"`;
     if (to === 'done') this.deps.notify('info', `${what} done${note ? ` — ${note}` : ''}`);
@@ -477,14 +683,14 @@ export class BridgeClient {
     } catch {
       /* the claim already blocks every hook */
     }
-    await this.fallback(f.state, f.run, `no response from the hook bridge after ${Math.round(timeoutMs / 1000)}s`);
+    await this.fallback(f.state, f.prompt, `no response from the hook bridge after ${Math.round(timeoutMs / 1000)}s`);
   }
 
-  private async fallback(state: ControlRequestState, run: RunView, reason: string): Promise<ControlRequestState> {
+  private async fallback(state: ControlRequestState, prompt: string, reason: string): Promise<ControlRequestState> {
     this.release(state.id);
     if (!this.advance(state, 'fallback', reason)) return state;
     try {
-      await this.deps.fallback(fallbackPrompt(run, state.action, this.deps.projectsDir()), reason, state);
+      await this.deps.fallback(prompt, reason, state);
     } catch (e) {
       this.deps.notify('warn', `${reason}, and the Claude chat could not be opened (${msg(e)})`);
     }
@@ -492,9 +698,16 @@ export class BridgeClient {
   }
 
   private finish(state: ControlRequestState, to: 'failed' | 'timeout', note: string): ControlRequestState {
+    this.dropArgs(state.id);
     this.release(state.id);
     if (this.advance(state, to, note)) this.deps.notify('warn', `${verb(state.action)} "${state.workflowName}": ${note}`);
     return state;
+  }
+
+  /** A finished request's args file is no longer needed (one that fell back keeps it: the chat names it). */
+  private dropArgs(id: string) {
+    const f = this.inflight.get(id);
+    if (f?.argsId) removeArgs(this.deps.configDir(), f.argsId);
   }
 
   private release(id: string) {
