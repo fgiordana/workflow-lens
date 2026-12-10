@@ -10,6 +10,7 @@ import { ControlClient } from './control';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
+import { SessionsHub } from './sessions';
 import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
@@ -198,6 +199,21 @@ export function activate(ctx: vscode.ExtensionContext) {
   const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, skills, roots(), sel);
   registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
   registerSkillCommands(ctx, skills, (skill?: SkillRef) => showPanel({ section: 'skills', skill }));
+  // Sessions of every project (waiting alerts, the Sessions section) and spend (the Spend section, budgets).
+  const sessions = new SessionsHub(ctx, {
+    configDir: () => path.dirname(projectsDir()),
+    projectsDir,
+    prices: () => store.priceTable,
+    showCost,
+    showPanel: (section) => showPanel({ section }),
+  });
+  DashboardPanel.sessions = sessions;
+  ctx.subscriptions.push(
+    sessions,
+    vscode.commands.registerCommand('workflowLens.showWaitingSessions', () => sessions.pickWaiting()),
+    vscode.commands.registerCommand('workflowLens.showSessions', () => showPanel({ section: 'sessions' })),
+    vscode.commands.registerCommand('workflowLens.showSpend', () => showPanel({ section: 'spend' })),
+  );
   ctx.subscriptions.push(vscode.commands.registerCommand('workflowLens.showContext', () => showPanel({ section: 'context' })));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
@@ -332,6 +348,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         }
         defsTree.refresh();
         skillsTree.refresh();
+        sessions.reconfigure();
       }
     }),
   );

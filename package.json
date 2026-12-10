@@ -240,6 +240,24 @@
         "category": "Workflow Lens"
       },
       {
+        "command": "workflowLens.showWaitingSessions",
+        "title": "Show Sessions Waiting for You",
+        "category": "Workflow Lens",
+        "icon": "$(bell-dot)"
+      },
+      {
+        "command": "workflowLens.showSessions",
+        "title": "Show Sessions (All Projects)",
+        "category": "Workflow Lens",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "workflowLens.showSpend",
+        "title": "Show Spend and Budgets",
+        "category": "Workflow Lens",
+        "icon": "$(graph)"
+      },
+      {
         "command": "workflowLens.showContext",
         "title": "Show Claude Context (CLAUDE.md, Memory, Settings)",
         "category": "Workflow Lens",
@@ -643,6 +661,61 @@
             },
             "additionalProperties": false
           }
+        },
+        "workflowLens.alerts.waiting": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "markdownDescription": "Watch open Claude Code sessions of every project and show a status bar item, plus a notification, when one is blocked on you: a permission prompt, a question (AskUserQuestion) or a plan approval (ExitPlanMode)."
+        },
+        "workflowLens.alerts.waitingDelaySeconds": {
+          "type": "number",
+          "scope": "application",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 3600,
+          "markdownDescription": "Seconds a session must keep waiting before the notification (the status bar item shows it at once). Once per wait."
+        },
+        "workflowLens.alerts.scope": {
+          "type": "string",
+          "enum": [
+            "all",
+            "workspace"
+          ],
+          "enumDescriptions": [
+            "Sessions of every project.",
+            "Only sessions whose working folder is in this window's workspace."
+          ],
+          "default": "all",
+          "markdownDescription": "Which waiting sessions the status bar item and the notifications report."
+        },
+        "workflowLens.budget.daily": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Daily budget in USD for the estimated spend of all projects (local day). Notifies at 80% and 100%, once per day each. `0` turns it off."
+        },
+        "workflowLens.budget.weekly": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Weekly budget in USD (weeks start on Monday). Notifies at 80% and 100%, once per week each. `0` turns it off."
+        },
+        "workflowLens.budget.monthly": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Monthly budget in USD (calendar month). Notifies at 80% and 100%, once per month each. `0` turns it off."
+        },
+        "workflowLens.budget.perRun": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Notify when one workflow run (with the agents it started), or one agent outside workflows, goes over this estimated cost in USD. `0` turns it off."
         }
       }
     }

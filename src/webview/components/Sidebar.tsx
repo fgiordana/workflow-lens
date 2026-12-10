@@ -13,9 +13,18 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['agents', 'Agents', 'organization'],
   ['defs', 'Subagents', 'hubot'],
   ['skills', 'Skills', 'mortar-board'],
+  ['sessions', 'Sessions', 'comment-discussion'],
+  ['spend', 'Spend', 'graph'],
   ['context', 'Context', 'book'],
 ];
-const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills' };
+const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions' };
+/** The tooltip of a section tab: its total and its badge's meaning. */
+function sectionTitle(id: Section, label: string, total: number, running: number): string {
+  if (id === 'spend') return 'Spend: estimated cost across all projects, and budgets';
+  if (id === 'context') return 'Context: CLAUDE.md files, memory and effective settings';
+  if (id === 'sessions') return `${label}: ${total}${TOTAL_SUFFIX[id]} in all projects (${running} waiting for you)`;
+  return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${running} running)`}`;
+}
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */
 export function SidebarHead(props: { section: Section; running: Record<Section, number>; total: Record<Section, number>; onSection: (s: Section) => void }) {
@@ -31,12 +40,18 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
             role="tab"
             aria-selected={props.section === id}
             class={props.section === id ? 'on' : ''}
-            title={id === 'context' ? 'Context: CLAUDE.md files, memory and effective settings' : `${label}: ${props.total[id]}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${props.running[id]} running)`}`}
+            title={sectionTitle(id, label, props.total[id], props.running[id])}
             onClick={() => props.onSection(id)}
           >
             <Icon name={icon} />
             <span class="section-label">{label}</span>
-            {props.running[id] > 0 && <span class="count live">{props.running[id]}</span>}
+            {props.running[id] > 0 && (
+              // Sessions: the badge counts sessions waiting for you (not running ones).
+              <span class={`count ${id === 'sessions' ? 'waiting' : 'live'}`}>
+                {props.running[id]}
+                {id === 'sessions' && <span class="sr-only"> waiting</span>}
+              </span>
+            )}
           </button>
         ))}
       </div>
