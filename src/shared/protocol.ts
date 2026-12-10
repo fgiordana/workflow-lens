@@ -1,5 +1,6 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
@@ -631,7 +632,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -685,7 +686,9 @@ export type HostToWebview =
   /** Show a session in the Sessions section (from the status bar item, a notification or the quick pick). */
   | { type: 'selectSession'; sessionId: string }
   /** The Health section (Problems / Hooks / MCP), sent while it is shown and when it changes. */
-  | { type: 'health'; view: import('./health').HealthView };
+  | { type: 'health'; view: import('./health').HealthView }
+  /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
+  | ({ type: 'code' } & CodeUpdate);
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -725,7 +728,9 @@ export type WebviewToHost =
   /** The Health section opened (with its scope), changed scope, or closed (visible: false); the host scans only while it is shown. */
   | { type: 'healthView'; visible: boolean; days?: number; allProjects?: boolean }
   /** A Health action; ids are the host's own (it resolves them, asks where and confirms settings edits). */
-  | ({ type: 'healthAction' } & import('./health').HealthAction);
+  | ({ type: 'healthAction' } & import('./health').HealthAction)
+  /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
+  | ({ type: 'code' } & CodeRequest);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

@@ -18,6 +18,7 @@ import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
 import { attachHealth, onHealthMessage } from './health';
 import type { SessionsHub } from './sessions';
+import { CodeController } from './code';
 
 export interface PanelSelect {
   section?: Section;
@@ -106,6 +107,9 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
     this.disposables.push(attachHealth(this.panel, (view) => this.post({ type: 'health', view })));
+    // The Code section's data comes from its controller (computed only while a Code tab shows).
+    const code = CodeController.instance;
+    if (code) this.disposables.push(code.attach({ post: (u) => this.post({ type: 'code', ...u }), visible: () => this.panel.visible, onDidChangeVisibility: this.panel.onDidChangeViewState }));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -517,6 +521,10 @@ export class DashboardPanel implements vscode.Disposable {
       case 'healthAction':
         // Validated and resolved by the Health model (src/host/health.ts).
         onHealthMessage(m);
+        break;
+      case 'code':
+        // Validated and re-resolved by the controller (parseCodeRequest).
+        CodeController.instance?.onMessage(m);
         break;
     }
   }

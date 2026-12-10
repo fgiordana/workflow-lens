@@ -7,6 +7,7 @@ import { fmtCostShort, fmtDuration } from '../shared/format';
 import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
+import { CodeController, registerCodeCommands } from './code';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
@@ -70,6 +71,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   const skillsTree = new SkillsTree(skills, showCost);
   const skillsView = vscode.window.createTreeView('workflowLens.skills', { treeDataProvider: skillsTree, showCollapseAll: true });
   skillsView.onDidChangeVisibility((e) => e.visible && skills.scan(), null, ctx.subscriptions);
+  // The Code section (pull requests and commits, worktrees, storage): works only while it shows.
+  const code = new CodeController(store, { projectsDir, workspaceFolders: () => vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [] });
+  ctx.subscriptions.push(code);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
   ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, skillsView, skills, status, control, { dispose: () => store.dispose() });
@@ -219,6 +223,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   const health = new HealthModel({ projectsDir, configDir: () => path.dirname(projectsDir()), folders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) });
   setHealthModel(health);
   ctx.subscriptions.push(health, { dispose: () => setHealthModel(undefined) }, vscode.commands.registerCommand('workflowLens.showHealth', () => showPanel({ section: 'health' })));
+  registerCodeCommands(ctx, code, () => showPanel({ section: 'code' }));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
     if (!arg || typeof arg !== 'object') return undefined;
