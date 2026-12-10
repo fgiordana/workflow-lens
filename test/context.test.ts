@@ -11,15 +11,17 @@ import {
   claudeMdPathFor,
   createClaudeMd,
   createMemory,
+  compileGlobs,
   excludedBy,
   folderChain,
   gitMainRoot,
-  globToRegExp,
+  globMatch,
   indexTargetPath,
   latestSessionInstructions,
   memoryDirFor,
   memoryFileFor,
   memoryIndexLine,
+  memoryDirProblem,
   memoryMetaOf,
   memoryTemplate,
   memoryTitleOf,
@@ -31,10 +33,11 @@ import {
   rulePathsOf,
   scanContext,
   stripCode,
+  validateMemoryName,
   writeAtomic,
 } from '../src/data/context';
 import { projectSlug } from '../src/data/store';
-import { CONTEXT_ID_RE, estimateTokens, fmtChars, parseContextAction, parseContextView, parseSettingsPath, settingsGroup } from '../src/shared/context';
+import { CONTEXT_ID_RE, estimateTokens, fmtChars, noticeText, parseContextAction, parseContextView, parseSettingsPath, settingsGroup } from '../src/shared/context';
 import type { ContextFile, ContextMemoryView } from '../src/shared/context';
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wflens-context-')));
@@ -50,20 +53,49 @@ const byPath = (v: ContextMemoryView, p: string): ContextFile => {
 
 // ---------------------------------------------------------------- globs, imports
 
-test('globToRegExp and excludedBy follow picomatch-style globs on absolute paths', () => {
-  assert.ok(globToRegExp('**/CLAUDE.md').test('/a/b/CLAUDE.md'));
-  assert.ok(globToRegExp('**/CLAUDE.md').test('CLAUDE.md'));
-  assert.ok(!globToRegExp('/a/*/x.md').test('/a/b/c/x.md'));
-  assert.ok(globToRegExp('/a/*/x.md').test('/a/b/x.md'));
-  assert.ok(globToRegExp('/r/{docs,src}/**').test('/r/src/deep/CLAUDE.md'));
-  assert.ok(!globToRegExp('/r/{docs,src}/**').test('/r/lib/CLAUDE.md'));
-  assert.ok(globToRegExp('/r/file?.md').test('/r/file1.md'));
-  assert.ok(globToRegExp('/r/[ab].md').test('/r/a.md'));
-  assert.ok(globToRegExp('/r/a.b(c).md').test('/r/a.b(c).md'), 'regex characters are literal');
+test('globMatch and excludedBy follow picomatch-style globs on absolute paths', () => {
+  assert.ok(globMatch('**/CLAUDE.md', '/a/b/CLAUDE.md'));
+  assert.ok(globMatch('**/CLAUDE.md', 'CLAUDE.md'));
+  assert.ok(!globMatch('**/CLAUDE.md', '/a/b/CLAUDE.md.bak'));
+  assert.ok(!globMatch('/a/*/x.md', '/a/b/c/x.md'));
+  assert.ok(globMatch('/a/*/x.md', '/a/b/x.md'));
+  assert.ok(globMatch('/a/**', '/a/b/c'));
+  assert.ok(globMatch('/a/**/x.md', '/a/x.md'));
+  assert.ok(globMatch('/a/**/x.md', '/a/b/c/x.md'));
+  assert.ok(!globMatch('/a/**/x.md', '/a/bx.md'));
+  assert.ok(globMatch('/a/*.md', '/a/.md'));
+  assert.ok(!globMatch('/a/*', '/a/b/c'));
+  assert.ok(globMatch('/r/{docs,src}/**', '/r/src/deep/CLAUDE.md'));
+  assert.ok(globMatch('/r/{docs,src/{a,b}}/x', '/r/src/b/x'));
+  assert.ok(!globMatch('/r/{docs,src}/**', '/r/lib/CLAUDE.md'));
+  assert.ok(globMatch('/r/{x}.md', '/r/{x}.md'), 'a single alternative is literal');
+  assert.ok(globMatch('/r/file?.md', '/r/file1.md'));
+  assert.ok(!globMatch('/r/file?.md', '/r/file/.md'));
+  assert.ok(globMatch('/r/[ab].md', '/r/a.md'));
+  assert.ok(globMatch('/r/[a-c].md', '/r/b.md'));
+  assert.ok(!globMatch('/r/[!a-c].md', '/r/b.md'));
+  assert.ok(globMatch('/r/a.b(c)+$^.md', '/r/a.b(c)+$^.md'), 'regex characters are literal');
+  assert.ok(globMatch('/r/*/**/*.md', '/r/a/b/c.md'));
+  assert.ok(!globMatch('', '/r'));
   assert.equal(excludedBy(['/x/CLAUDE.md'], '/x/CLAUDE.md'), '/x/CLAUDE.md');
   assert.equal(excludedBy(['**/other/**'], '/x/CLAUDE.md'), undefined);
   assert.equal(excludedBy(undefined, '/x/CLAUDE.md'), undefined);
   assert.equal(excludedBy(['**/vendor/**'], '/r/vendor/lib/CLAUDE.md'), '**/vendor/**');
+});
+
+test('glob matching takes linear time on pathological patterns, and over-long or exploding globs are ignored', () => {
+  const longPath = `/${'a/'.repeat(400)}CLAUDE.md`;
+  const pathological = ['**'.repeat(9) + 'Z', '*a'.repeat(200) + 'Z', `${'**/'.repeat(100)}Z`, `/${'*/'.repeat(150)}Z`, `${'?'.repeat(300)}Z`, `${'{a,'.repeat(10)}b${'}'.repeat(10)}`];
+  const t0 = Date.now();
+  for (const pat of pathological) assert.equal(globMatch(pat, longPath), false, pat.slice(0, 20));
+  const many = compileGlobs(Array.from({ length: 500 }, (_, i) => `*a${'*a'.repeat(20)}${i}`));
+  for (let i = 0; i < 400; i++) many.match(`/${'a'.repeat(100)}/CLAUDE${i}.md`);
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.ok(many.ignored > 0, 'patterns past the count and token budget are ignored');
+  const c = compileGlobs(['x'.repeat(600), '{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}', '/ok/**', 7]);
+  assert.equal(c.ignored, 2);
+  assert.equal(c.match('/ok/CLAUDE.md'), '/ok/**');
+  assert.equal(c.match(`/ok/${'a'.repeat(5000)}`), undefined, 'paths beyond the length cap match nothing');
 });
 
 test('parseImports skips code blocks, inline code and e-mail addresses; resolveImport is relative to the file', () => {
@@ -103,6 +135,9 @@ test('memoryMetaOf reads name, description and metadata.type (and an older top-l
   assert.equal(bad.typeValid, false);
   assert.match(bad.problem!, /description/);
   assert.match(bad.problem!, /Unknown type "opinion"/);
+  const quoted = memoryMetaOf(memoryTemplate({ name: 'null', description: 'x', type: 'user' }));
+  assert.equal(quoted.name, 'null', 'the template quotes the name, so YAML keeps it a string');
+  assert.match(memoryTemplate({ name: '123', description: 'x', type: 'user' }), /^name: "123"$/m);
   const none = memoryMetaOf('Just text');
   assert.match(none.problem!, /frontmatter/);
 });
@@ -342,6 +377,105 @@ test('scanContext applies claudeMdExcludes, instructionFiles, the disable flags 
   assert.deepEqual([mc?.load, mc?.chars, mc?.readOnly, mc?.deletable], ['startup', 11, true, false]);
 });
 
+test('an import loads its target as early as the importing file, whatever its kind, unless a setting leaves it out', () => {
+  const x = fixture();
+  write(path.join(x.folder, 'CLAUDE.md'), '# Repo\n@AGENTS.md\n@src/CLAUDE.md\n@.claude/rules/api/api.md\n@pkg/AGENTS.md\n');
+  write(path.join(x.folder, 'AGENTS.md'), 'agents here, see @docs/agents-extra.md\n');
+  write(path.join(x.folder, 'docs', 'agents-extra.md'), 'extra\n');
+  write(path.join(x.folder, 'src', 'CLAUDE.md'), 'nested, see @notes.md\n');
+  write(path.join(x.folder, 'src', 'notes.md'), 'notes\n');
+  const v = scanContext({ folder: x.folder, configDir: x.configDir, projectsDir: x.projectsDir, managedDir: x.managedDir, home: x.home, flags: { claudeMdExcludes: ['**/pkg/**'] } });
+  const f = (p: string) => byPath(v, p);
+  const agents = f(path.join(x.folder, 'AGENTS.md'));
+  assert.equal(agents.kind, 'agents-md');
+  assert.equal(agents.load, 'startup', 'AGENTS.md imported by the root CLAUDE.md loads with it');
+  assert.match(agents.loadNote!, /because CLAUDE\.md imports it/);
+  assert.match(agents.loadNote!, /by itself: not at all/);
+  assert.equal(f(path.join(x.folder, 'docs', 'agents-extra.md')).load, 'startup', 'and so do its own imports');
+  const nested = f(path.join(x.folder, 'src', 'CLAUDE.md'));
+  assert.deepEqual([nested.where, nested.load], ['nested', 'startup']);
+  assert.match(nested.loadNote!, /imports it/);
+  assert.equal(f(path.join(x.folder, 'src', 'notes.md')).load, 'startup');
+  assert.equal(f(path.join(x.folder, '.claude', 'rules', 'api', 'api.md')).load, 'startup', 'a path-scoped rule imported by the root');
+  const excluded = f(path.join(x.folder, 'pkg', 'AGENTS.md'));
+  assert.equal(excluded.load, 'off', 'claudeMdExcludes wins over an import');
+  assert.match(excluded.loadNote!, /claudeMdExcludes/);
+  const startup = v.files.filter((y) => y.load === 'startup').reduce((n, y) => n + y.chars, 0);
+  assert.equal(v.startupChars, startup);
+  assert.ok(v.startupChars >= agents.chars + nested.chars);
+  // A nested file only raises its imports to its own load (on demand).
+  write(path.join(x.folder, 'CLAUDE.md'), '# Repo\n');
+  const plain = scanContext({ folder: x.folder, configDir: x.configDir, projectsDir: x.projectsDir, managedDir: x.managedDir, home: x.home });
+  assert.equal(byPath(plain, path.join(x.folder, 'AGENTS.md')).load, 'off');
+  assert.equal(byPath(plain, path.join(x.folder, 'src', 'CLAUDE.md')).load, 'demand');
+  assert.equal(byPath(plain, path.join(x.folder, 'src', 'notes.md')).load, 'demand');
+});
+
+test('memoryDirProblem: a custom memory folder from project or local settings, and protected folders, are read-only', () => {
+  const t = tmp();
+  const home = path.join(t, 'home');
+  const configDir = path.join(home, '.claude');
+  const projectsDir = path.join(configDir, 'projects');
+  fs.mkdirSync(path.join(configDir, 'rules'), { recursive: true });
+  fs.mkdirSync(projectsDir, { recursive: true });
+  const user = { scope: 'user', file: path.join(configDir, 'settings.json') };
+  const p = (d: string, from?: { scope: string; file: string }) => memoryDirProblem(d, { configDir, projectsDir, home, from });
+  assert.equal(p(path.join(projectsDir, '-x-repo', 'memory')), undefined, 'the default location');
+  assert.equal(p(path.join(t, 'notes', 'memory'), user), undefined, 'a custom folder from user settings');
+  assert.equal(p(path.join(t, 'notes', 'memory'), { scope: 'managed', file: '/managed-settings.json' }), undefined);
+  assert.match(p(path.join(t, 'notes'), { scope: 'local', file: '/r/.claude/settings.local.json' })!, /settings\.local\.json.*read-only/);
+  assert.match(p(path.join(t, 'notes'), { scope: 'project', file: '/r/.claude/settings.json' })!, /read-only/);
+  const refused = [
+    path.parse(t).root,
+    home,
+    configDir,
+    path.dirname(home),
+    path.join(configDir, 'rules'),
+    path.join(configDir, 'rules', 'x'),
+    path.join(configDir, 'skills', 'a'),
+    path.join(configDir, 'plugins'),
+    projectsDir,
+    path.join(projectsDir, 'foo'),
+    path.join(projectsDir, 'foo', 'bar'),
+    path.join(projectsDir, 'foo', 'memory', 'deeper'),
+  ];
+  for (const d of refused) assert.ok(p(d, user), `${d} should be read-only`);
+  // A link into a protected folder is resolved first.
+  fs.symlinkSync(path.join(configDir, 'rules'), path.join(t, 'sneaky'));
+  assert.match(p(path.join(t, 'sneaky', 'memory'), user)!, /holds something else/);
+});
+
+test('scanContext keeps a custom memory folder from local settings read-only, and lists memories past the file cap', () => {
+  const x = fixture();
+  const base = { folder: x.folder, configDir: x.configDir, projectsDir: x.projectsDir, managedDir: x.managedDir, home: x.home };
+  const custom = path.join(x.t, 'team-mem');
+  write(path.join(custom, 'MEMORY.md'), '- [A](a.md) — a\n');
+  write(path.join(custom, 'a.md'), '---\nname: a\ndescription: a\nmetadata:\n  type: user\n---\nx\n');
+  const local = scanContext({ ...base, flags: { autoMemoryDirectory: custom, autoMemoryDirectoryFrom: { scope: 'local', file: path.join(x.folder, '.claude', 'settings.local.json') } } });
+  assert.equal(local.memoryDir, custom);
+  assert.match(local.memoryReadOnly!, /settings\.local\.json/);
+  assert.equal(byPath(local, path.join(custom, 'a.md')).deletable, false);
+  assert.equal(local.canCreate.memory, false);
+  const mine = scanContext({ ...base, flags: { autoMemoryDirectory: custom, autoMemoryDirectoryFrom: { scope: 'user', file: path.join(x.configDir, 'settings.json') } } });
+  assert.equal(mine.memoryReadOnly, undefined);
+  assert.equal(byPath(mine, path.join(custom, 'a.md')).deletable, true);
+  assert.equal(mine.canCreate.memory, true);
+  const rules = scanContext({ ...base, flags: { autoMemoryDirectory: path.join(x.configDir, 'rules'), autoMemoryDirectoryFrom: { scope: 'user', file: path.join(x.configDir, 'settings.json') } } });
+  assert.match(rules.memoryReadOnly!, /holds something else/);
+  assert.equal(rules.canCreate.memory, false);
+  assert.ok(rules.files.every((f) => !f.deletable || f.kind !== 'memory'));
+  // Hundreds of instruction files do not push the memories out: each has its own cap, and the view says which cap was hit.
+  for (let i = 0; i < 260; i++) write(path.join(x.configDir, 'rules', `r${i}.md`), 'x\n');
+  for (let i = 0; i < 260; i++) write(path.join(x.folder, '.claude', 'rules', `p${i}.md`), 'x\n');
+  const big = scanContext(base);
+  assert.ok(big.limits?.some((l) => /instruction files \(400\)/.test(l)), JSON.stringify(big.limits));
+  assert.equal(big.truncated, true);
+  assert.equal(byPath(big, path.join(x.memDir, 'MEMORY.md')).kind, 'memory-index');
+  assert.equal(byPath(big, path.join(x.memDir, 'testing.md')).kind, 'memory');
+  assert.equal(byPath(big, path.join(x.memDir, 'loose.md')).kind, 'memory');
+  assert.equal(scanContext({ ...base, folder: undefined }).limits, undefined);
+});
+
 test('scanContext without a folder lists user and managed files only', () => {
   const x = fixture();
   const v = scanContext({ configDir: x.configDir, projectsDir: x.projectsDir, managedDir: x.managedDir, home: x.home });
@@ -473,6 +607,43 @@ test('createMemory refuses memory folders outside the root, symbolic links and a
   assert.deepEqual(checkMemoryDir(path.join(t, 'custom', 'memory')), {});
 });
 
+test('a memory is never the index: "memory" is reserved, memory.md is skipped and never deleted as a memory', () => {
+  assert.match(validateMemoryName('memory')!, /MEMORY\.md/);
+  assert.ok(validateMemoryName('MEMORY'));
+  assert.ok(validateMemoryName('Memory'));
+  assert.equal(validateMemoryName('memory-notes'), undefined);
+  const t = tmp();
+  const root = path.join(t, 'projects');
+  const memDir = path.join(root, '-x-repo', 'memory');
+  const r = createMemory(memDir, { name: 'memory', description: 'x', type: 'user' }, root);
+  assert.ok('error' in r);
+  assert.equal(fs.existsSync(path.join(memDir, 'MEMORY.md')), false, 'nothing was written');
+  // The delete guard: memory.md in any case, and a hard link to the index.
+  write(path.join(memDir, 'MEMORY.md'), '- [A](a.md) — a\n');
+  write(path.join(memDir, 'a.md'), 'x');
+  fs.linkSync(path.join(memDir, 'MEMORY.md'), path.join(memDir, 'alias.md'));
+  for (const name of ['memory.md', 'Memory.md', 'alias.md']) {
+    const c = checkContextDeletable(path.join(memDir, name), 'memory', memDir);
+    assert.ok('error' in c && /index/.test(c.error), `${name} should be refused`);
+  }
+  assert.ok('path' in checkContextDeletable(path.join(memDir, 'a.md'), 'memory', memDir));
+  // The scan lists the index once and never as a memory (a separate memory.md on a case-sensitive file system).
+  const lowerIsIndex = (() => {
+    try {
+      return fs.statSync(path.join(memDir, 'memory.md')).ino === fs.statSync(path.join(memDir, 'MEMORY.md')).ino;
+    } catch {
+      return false;
+    }
+  })();
+  if (!lowerIsIndex) write(path.join(memDir, 'memory.md'), '---\nname: memory\ndescription: x\n---\nx\n');
+  const configDir = path.join(t, '.claude');
+  const v = scanContext({ folder: path.join(t, 'x', 'repo'), configDir, projectsDir: root, managedDir: path.join(t, 'managed'), home: t, flags: { autoMemoryDirectory: memDir, autoMemoryDirectoryFrom: { scope: 'user', file: '/s.json' } } });
+  const named = v.files.filter((f) => path.dirname(f.path) === memDir && path.basename(f.path).toLowerCase() === 'memory.md');
+  assert.deepEqual(named.map((f) => f.kind), ['memory-index']);
+  assert.equal(byPath(v, path.join(memDir, 'alias.md')).deletable, false, 'a hard link to the index is not offered for deletion');
+  assert.equal(byPath(v, path.join(memDir, 'a.md')).deletable, true);
+});
+
 test('createClaudeMd never overwrites; claudeMdPathFor places the file', () => {
   const t = tmp();
   assert.equal(claudeMdPathFor('project', { folder: t, configDir: '/c' }), path.join(t, 'CLAUDE.md'));
@@ -551,9 +722,10 @@ test('parseContextAction and parseContextView validate every field', () => {
   assert.equal(parseContextAction({ action: 'refresh', folder: 5 }), undefined);
   assert.equal(parseContextAction({ action: 'refresh', folder: 'x'.repeat(5000) }), undefined);
   assert.deepEqual(parseContextAction({ action: 'newMemory' }), { action: 'newMemory', folder: null });
-  assert.deepEqual(parseContextAction({ action: 'openSetting', source: 'dropin-3', path: ['permissions', 'allow'], folder: null }), { action: 'openSetting', source: 'dropin-3', path: ['permissions', 'allow'], folder: null });
+  assert.deepEqual(parseContextAction({ action: 'openSetting', source: 'dropin-0123456789ab', path: ['permissions', 'allow'], folder: null }), { action: 'openSetting', source: 'dropin-0123456789ab', path: ['permissions', 'allow'], folder: null });
   assert.deepEqual(parseContextAction({ action: 'openSetting', source: 'user', path: [], folder: null }), { action: 'openSetting', source: 'user', path: [], folder: null });
   assert.equal(parseContextAction({ action: 'openSetting', source: '/etc/passwd', path: ['a'], folder: null }), undefined);
+  assert.equal(parseContextAction({ action: 'openSetting', source: 'dropin-3', path: ['a'], folder: null }), undefined, 'drop-in ids are hashed file names');
   assert.equal(parseContextAction({ action: 'openSetting', source: 'user', path: [1], folder: null }), undefined);
   assert.equal(parseContextAction({ action: 'openSetting', source: 'user', path: 'a', folder: null }), undefined);
   assert.deepEqual(parseContextAction({ action: 'revealEnv', source: 'local', key: 'API_URL', folder: null }), { action: 'revealEnv', source: 'local', key: 'API_URL', folder: null });
@@ -564,6 +736,14 @@ test('parseContextAction and parseContextView validate every field', () => {
   assert.deepEqual(parseContextView({ visible: true, folder: '/r', tab: 'settings', selected: id }), { visible: true, folder: '/r', tab: 'settings', selected: id });
   assert.deepEqual(parseContextView({ visible: false, folder: 3, tab: 'x', selected: '../' }), { visible: false, folder: null, tab: 'memory', selected: null });
   assert.equal(parseContextView({ folder: '/r' }), undefined);
+});
+
+test('noticeText keeps link syntax and control characters out of notifications', () => {
+  assert.equal(noticeText('[click](command:x)'), 'click(command:x)');
+  assert.equal(noticeText('a\nb\u0007c d'), 'a b c d');
+  assert.equal(noticeText('x'.repeat(400)).length <= 301, true);
+  assert.equal(noticeText('/Users/me/CLAUDE.md'), '/Users/me/CLAUDE.md');
+  assert.equal(noticeText(undefined), '');
 });
 
 test('settingsGroup, estimateTokens and fmtChars', () => {

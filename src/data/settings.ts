@@ -18,6 +18,7 @@
 // other value is replaced by the higher scope's. A few keys have stricter rules of their own
 // (managed-only keys, keys ignored in project settings); those are flagged from the schema's
 // descriptions, not modelled.
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -78,6 +79,9 @@ export const mdmProfilePaths = (user: string = os.userInfo().username) => [
   path.join('/Library/Managed Preferences', user, 'com.anthropic.claudecode.plist'),
 ];
 
+/** A managed drop-in's source id: 'dropin-' and 12 hex digits of a hash of its file name. */
+export const dropinId = (name: string) => `dropin-${crypto.createHash('sha256').update(name).digest('hex').slice(0, 12)}`;
+
 /** Reads one settings file (strict JSON, an object at the top level). Never throws. */
 export function readSettingsFile(file: string, id: string, scope: SettingsScope, label: string): SettingsSourceFile {
   const src: SettingsSourceFile = { id, scope, label, path: file, exists: false, active: true };
@@ -134,7 +138,8 @@ export function readSettingsSources(o: { folder?: string; configDir: string; man
   } catch {
     /* no drop-ins */
   }
-  names.forEach((n, i) => dropins.push(readSettingsFile(path.join(dropDir, n), `dropin-${i}`, 'managed', `Managed drop-in ${n}`)));
+  // Ids from the file name, so that an id the webview holds never points to another file after a drop-in is added or removed.
+  for (const n of names) dropins.push(readSettingsFile(path.join(dropDir, n), dropinId(n), 'managed', `Managed drop-in ${n}`));
   const mdm = (o.mdm ?? []).find((m) => m.value !== undefined || m.error);
   let mdmSource: SettingsSourceFile | undefined;
   if (mdm) {
@@ -710,7 +715,12 @@ export function contextFlags(sources: SettingsSourceFile[], env: NodeJS.ProcessE
   if (typeof m.autoMemoryEnabled === 'boolean') flags.autoMemoryEnabled = m.autoMemoryEnabled;
   if (typeof m.instructionFiles === 'string') flags.instructionFiles = m.instructionFiles.slice(0, 60);
   // autoMemoryDirectory: ignored in project settings.
-  for (const s of active) if (s.scope !== 'project' && typeof s.value!.autoMemoryDirectory === 'string' && s.value!.autoMemoryDirectory.trim()) flags.autoMemoryDirectory = s.value!.autoMemoryDirectory.trim();
+  for (const s of active) {
+    if (s.scope !== 'project' && typeof s.value!.autoMemoryDirectory === 'string' && s.value!.autoMemoryDirectory.trim()) {
+      flags.autoMemoryDirectory = s.value!.autoMemoryDirectory.trim();
+      flags.autoMemoryDirectoryFrom = { scope: s.scope, file: s.path };
+    }
+  }
   const menv = isObj(m.env) ? m.env : {};
   flags.disableClaudeMds = truthy(menv.CLAUDE_CODE_DISABLE_CLAUDE_MDS) || truthy(env.CLAUDE_CODE_DISABLE_CLAUDE_MDS) || undefined;
   flags.disableAutoMemory = truthy(menv.CLAUDE_CODE_DISABLE_AUTO_MEMORY) || truthy(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY) || undefined;

@@ -4,7 +4,7 @@
 // view it sent. File content is rendered through the Markdown renderer only; env values are
 // hidden until revealed one by one, and the revealed values are never put in the saved UI state.
 import { useEffect, useState } from 'preact/hooks';
-import type { HostToWebview } from '../../shared/protocol';
+import type { HostToWebview, WebviewToHost } from '../../shared/protocol';
 import type {
   ContextFile,
   ContextFileContent,
@@ -41,10 +41,19 @@ type EnvValues = Map<string, string | null | undefined>;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((f) => f());
 
+/** The last contextView this webview sent while the section is shown (null: not shown). */
+let shown: Extract<WebviewToHost, { type: 'contextView' }> | null = null;
+let answered = false;
+
 window.addEventListener('message', (e: MessageEvent<HostToWebview>) => {
   const m = e.data;
   if (!m || typeof m !== 'object') return;
-  if (m.type === 'context' && m.view && typeof m.view === 'object') {
+  if (m.type === 'state' && !answered) {
+    // The host's first answer after 'ready': on a reload the section's first contextView went out
+    // before 'ready' (child effects run first) and the host forgot it, so it is sent again.
+    answered = true;
+    if (shown) post(shown);
+  } else if (m.type === 'context' && m.view && typeof m.view === 'object') {
     // New data: revealed env values may be stale, so they are hidden again.
     store = { view: m.view, file: store.file && m.view.memory?.files.some((f) => f.id === store.file!.id) ? store.file : null, env: new Map() };
     notify();
@@ -248,10 +257,12 @@ export function ContextList(props: { ui: UiState; onUi: OnUi }) {
 
   // The host computes only while the section is shown, for the folder and tab it shows.
   useEffect(() => {
-    post({ type: 'contextView', visible: true, folder: c.folder, tab: c.tab, selected: c.tab === 'memory' ? c.file : null });
+    shown = { type: 'contextView', visible: true, folder: c.folder, tab: c.tab, selected: c.tab === 'memory' ? c.file : null };
+    post(shown);
   }, [c.folder, c.tab, c.file]);
   useEffect(
     () => () => {
+      shown = null;
       post({ type: 'contextView', visible: false, folder: null, tab: 'memory', selected: null });
       forgetEnv();
     },
@@ -317,7 +328,12 @@ function MemoryList({ ui, onUi, view }: { ui: UiState; onUi: OnUi; view?: Contex
         <button class="btn primary" onClick={() => post({ type: 'contextAction', folder: view?.folder ?? c.folder, action: 'newClaudeMd' })} title="Create a project, local or user CLAUDE.md">
           <Icon name="add" /> CLAUDE.md
         </button>
-        <button class="btn" disabled={!view?.folder} onClick={() => post({ type: 'contextAction', folder: view?.folder ?? c.folder, action: 'newMemory' })} title={view?.folder ? 'Write a memory file and add it to MEMORY.md' : 'Open a folder first'}>
+        <button
+          class="btn"
+          disabled={!view?.canCreate.memory}
+          onClick={() => post({ type: 'contextAction', folder: view?.folder ?? c.folder, action: 'newMemory' })}
+          title={!view?.folder ? 'Open a folder first' : view.memoryReadOnly ? view.memoryReadOnly : 'Write a memory file and add it to MEMORY.md'}
+        >
           <Icon name="lightbulb" /> Memory
         </button>
         <button class="icon-btn" title="Rescan" aria-label="Rescan the instruction and memory files" onClick={() => post({ type: 'contextAction', folder: view?.folder ?? c.folder, action: 'refresh' })}>
@@ -497,7 +513,13 @@ function MemoryOverview({ m, onSelect }: { m: ContextMemoryView; onSelect: (id: 
         {m.truncated && (
           <div class="banner tone-warn">
             <Icon name="warning" />
-            <span>The scan stopped at its limits (files, folders or depth): some files may be missing.</span>
+            <span>The scan stopped at its limits ({m.limits?.length ? m.limits.join('; ') : 'files, folders or depth'}): some files may be missing.</span>
+          </div>
+        )}
+        {m.memoryReadOnly && (
+          <div class="banner">
+            <Icon name="lock" />
+            <span>{m.memoryReadOnly}</span>
           </div>
         )}
         {m.notes.map((n) => (

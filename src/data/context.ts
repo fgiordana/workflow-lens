@@ -81,6 +81,8 @@ export interface ContextFlags {
   autoMemoryEnabled?: boolean;
   /** From user, local or managed settings (Claude Code ignores it in project settings). */
   autoMemoryDirectory?: string;
+  /** The scope and file that set autoMemoryDirectory (a local file sits in the repository). */
+  autoMemoryDirectoryFrom?: { scope: string; file: string };
   /** The undocumented `instructionFiles` option (default "claude-md-or-agents-md"). */
   instructionFiles?: string;
   /** CLAUDE_CODE_DISABLE_CLAUDE_MDS in the settings' env (or the extension host's). */
@@ -93,64 +95,213 @@ export interface ContextFlags {
 
 // ---------------------------------------------------------------- globs (claudeMdExcludes, rule paths)
 
-/** A picomatch-like glob as a regular expression: `**`, `*`, `?`, `{a,b}`, `[...]`; '/' separates. */
-export function globToRegExp(glob: string): RegExp {
-  let re = '';
-  let i = 0;
-  let braces = 0;
+/**
+ * Limits on `claudeMdExcludes` globs, which come from settings files (possibly committed to a
+ * repository): longer globs, globs beyond the count, and globs past the total token budget are
+ * ignored. Matching costs at most tokens × path length steps, so the budget bounds the work.
+ */
+const MAX_GLOB_LENGTH = 500;
+const MAX_GLOBS = 100;
+const MAX_GLOB_ALTERNATIVES = 32;
+const MAX_GLOB_TOKENS = 1000;
+const MAX_MATCH_PATH = 4096;
+
+type GlobToken =
+  | { t: 'lit'; c: string }
+  | { t: 'one' }
+  | { t: 'star' }
+  | { t: 'globstar' }
+  | { t: 'dirs' }
+  | { t: 'class'; chars: string; negate: boolean };
+
+/** `{a,b}` alternatives expanded (nested too); undefined beyond MAX_GLOB_ALTERNATIVES. */
+function expandBraces(glob: string): string[] | undefined {
+  let open = -1;
+  let depth = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '{') {
+      if (depth++ === 0) open = i;
+    } else if (c === '}' && depth > 0 && --depth === 0) {
+      const body = glob.slice(open + 1, i);
+      const parts: string[] = [];
+      let d = 0;
+      let from = 0;
+      for (let j = 0; j < body.length; j++) {
+        if (body[j] === '{') d++;
+        else if (body[j] === '}') d--;
+        else if (body[j] === ',' && d === 0) {
+          parts.push(body.slice(from, j));
+          from = j + 1;
+        }
+      }
+      parts.push(body.slice(from));
+      if (parts.length < 2) continue; // `{x}`: literal braces
+      const out: string[] = [];
+      for (const part of parts) {
+        const rest = expandBraces(glob.slice(0, open) + part + glob.slice(i + 1));
+        if (!rest || out.length + rest.length > MAX_GLOB_ALTERNATIVES) return undefined;
+        out.push(...rest);
+      }
+      return out;
+    }
+  }
+  return [glob];
+}
+
+/** A brace-free glob as tokens; runs of wildcards that mean the same are collapsed. */
+function globTokens(glob: string): GlobToken[] {
+  const out: GlobToken[] = [];
+  const push = (tok: GlobToken) => {
+    const last = out[out.length - 1];
+    if (last && (tok.t === 'star' || tok.t === 'globstar' || tok.t === 'dirs') && (last.t === 'star' || last.t === 'globstar' || last.t === 'dirs')) {
+      if (last.t === 'star' && tok.t === 'star') return; // ** in one segment = *
+      if (last.t === 'dirs' && tok.t === 'dirs') return;
+      if (last.t === 'globstar' || tok.t === 'globstar') {
+        out[out.length - 1] = { t: 'globstar' }; // anything next to ** is **
+        return;
+      }
+    }
+    out.push(tok);
+  };
   const g = glob.replace(/\\/g, '/');
-  while (i < g.length) {
+  for (let i = 0; i < g.length; i++) {
     const c = g[i];
     if (c === '*') {
       if (g[i + 1] === '*') {
-        const slash = g[i + 2] === '/';
-        re += slash ? '(?:.*/)?' : '.*';
-        i += slash ? 3 : 2;
-      } else {
-        re += '[^/]*';
-        i++;
-      }
-      continue;
-    }
-    if (c === '?') re += '[^/]';
-    else if (c === '{') {
-      braces++;
-      re += '(?:';
-    } else if (c === '}' && braces > 0) {
-      braces--;
-      re += ')';
-    } else if (c === ',' && braces > 0) re += '|';
+        let j = i;
+        while (g[j] === '*') j++;
+        if (g[j] === '/') {
+          push({ t: 'dirs' });
+          i = j;
+        } else {
+          push({ t: 'globstar' });
+          i = j - 1;
+        }
+      } else push({ t: 'star' });
+    } else if (c === '?') push({ t: 'one' });
     else if (c === '[') {
-      const close = g.indexOf(']', i + 1);
-      if (close > i + 1) {
-        const body = g.slice(i + 1, close).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&');
-        re += `[${body}]`;
-        i = close + 1;
-        continue;
-      }
-      re += '\\[';
-    } else re += c.replace(/[.+^$()|\\\]]/g, '\\$&');
-    i++;
+      const close = g.indexOf(']', i + 2);
+      if (close > i) {
+        const body = g.slice(i + 1, close);
+        const negate = body[0] === '!' || body[0] === '^';
+        push({ t: 'class', chars: negate ? body.slice(1) : body, negate });
+        i = close;
+      } else push({ t: 'lit', c });
+    } else push({ t: 'lit', c });
   }
-  while (braces-- > 0) re += ')';
-  return new RegExp(`^${re}$`);
+  return out;
 }
 
-/** True when an absolute path matches one of the `claudeMdExcludes` entries (a glob, or the path itself). */
-export function excludedBy(patterns: readonly string[] | undefined, absPath: string): string | undefined {
-  if (!patterns?.length) return undefined;
-  const p = absPath.replace(/\\/g, '/');
-  for (const pat of patterns.slice(0, 200)) {
-    if (typeof pat !== 'string' || !pat) continue;
-    if (pat.replace(/\\/g, '/') === p) return pat;
-    try {
-      if (globToRegExp(pat).test(p)) return pat;
-    } catch {
-      /* not a usable glob */
-    }
+/** True when `c` is among a bracket expression's characters (single characters and a-z ranges). */
+function inClass(chars: string, c: string): boolean {
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i + 1] === '-' && i + 2 < chars.length) {
+      if (c >= chars[i] && c <= chars[i + 2]) return true;
+      i += 2;
+    } else if (chars[i] === c) return true;
   }
-  return undefined;
+  return false;
 }
+
+/**
+ * Whether the tokens match the whole string, by dynamic programming from the end: tokens × length
+ * steps, no backtracking. `*` and `?` stop at '/'; `**` matches anything; `**` followed by '/'
+ * matches nothing or anything that ends with '/'.
+ */
+function tokensMatch(tokens: GlobToken[], s: string): boolean {
+  const n = s.length;
+  let next = new Uint8Array(n + 1);
+  next[n] = 1;
+  let cur = new Uint8Array(n + 1);
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const tok = tokens[i];
+    cur.fill(0);
+    if (tok.t === 'star') {
+      cur[n] = next[n];
+      for (let j = n - 1; j >= 0; j--) cur[j] = next[j] || (s[j] !== '/' && cur[j + 1]) ? 1 : 0;
+    } else if (tok.t === 'globstar') {
+      cur[n] = next[n];
+      for (let j = n - 1; j >= 0; j--) cur[j] = next[j] || cur[j + 1] ? 1 : 0;
+    } else if (tok.t === 'dirs') {
+      let after = 0;
+      cur[n] = next[n];
+      for (let j = n - 1; j >= 0; j--) {
+        if (s[j] === '/' && next[j + 1]) after = 1;
+        cur[j] = next[j] || after ? 1 : 0;
+      }
+    } else {
+      for (let j = 0; j < n; j++) {
+        if (!next[j + 1]) continue;
+        const c = s[j];
+        cur[j] = (tok.t === 'lit' ? c === tok.c : tok.t === 'one' ? c !== '/' : c !== '/' && inClass(tok.chars, c) !== tok.negate) ? 1 : 0;
+      }
+    }
+    [next, cur] = [cur, next];
+  }
+  return next[0] === 1;
+}
+
+/** Compiled glob sets of recent scans, with their results per path (rescans then cost nothing). */
+const globCache = new Map<string, { match: (absPath: string) => string | undefined; ignored: number }>();
+
+/**
+ * Globs compiled within the limits above: `match` returns the first glob (or exact path) a path
+ * matches. Cached by the list of globs, with up to 5,000 results per list.
+ */
+export function compileGlobs(patterns: readonly unknown[] | undefined): { match: (absPath: string) => string | undefined; ignored: number } {
+  const key = JSON.stringify(patterns ?? []);
+  const hit = globCache.get(key);
+  if (hit) return hit;
+  const built = buildGlobs(patterns);
+  const results = new Map<string, string | undefined>();
+  const cached = {
+    ignored: built.ignored,
+    match: (absPath: string) => {
+      if (results.has(absPath)) return results.get(absPath);
+      const r = built.match(absPath);
+      if (results.size >= 5000) results.clear();
+      results.set(absPath, r);
+      return r;
+    },
+  };
+  if (globCache.size >= 4) globCache.delete(globCache.keys().next().value!);
+  globCache.set(key, cached);
+  return cached;
+}
+
+function buildGlobs(patterns: readonly unknown[] | undefined): { match: (absPath: string) => string | undefined; ignored: number } {
+  const compiled: Array<{ pat: string; exact: string; alts: GlobToken[][] }> = [];
+  let ignored = 0;
+  let budget = MAX_GLOB_TOKENS;
+  for (const pat of (patterns ?? []).slice(0, MAX_GLOBS)) {
+    if (typeof pat !== 'string' || !pat) continue;
+    const alts = pat.length <= MAX_GLOB_LENGTH ? expandBraces(pat)?.map(globTokens) : undefined;
+    const cost = alts?.reduce((n, a) => n + a.length, 0) ?? Infinity;
+    if (!alts || cost > budget) {
+      ignored++;
+      continue;
+    }
+    budget -= cost;
+    compiled.push({ pat, exact: pat.replace(/\\/g, '/'), alts });
+  }
+  ignored += Math.max(0, (patterns?.length ?? 0) - MAX_GLOBS);
+  return {
+    ignored,
+    match: (absPath: string) => {
+      const p = absPath.replace(/\\/g, '/');
+      if (p.length > MAX_MATCH_PATH) return undefined;
+      for (const c of compiled) if (c.exact === p || c.alts.some((a) => tokensMatch(a, p))) return c.pat;
+      return undefined;
+    },
+  };
+}
+
+/** Whether a picomatch-like glob (`**`, `*`, `?`, `{a,b}`, `[...]`; '/' separates) matches a whole path. */
+export const globMatch = (glob: string, p: string) => compileGlobs([glob]).match(p) !== undefined;
+
+/** The `claudeMdExcludes` entry (a glob, or the path itself) that an absolute path matches, or undefined. */
+export const excludedBy = (patterns: readonly string[] | undefined, absPath: string) => compileGlobs(patterns).match(absPath);
 
 // ---------------------------------------------------------------- imports
 
@@ -468,6 +619,8 @@ interface Found {
   content?: string;
   /** Files Claude Code reads directly (not imports): the roots of the import walk. */
   root: boolean;
+  /** Left out by a setting (claudeMdExcludes, instructionFiles, the disable flag): an import does not bring it back. */
+  gated?: boolean;
 }
 
 const real = (p: string) => {
@@ -573,15 +726,21 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
   const found: Found[] = [];
   const byReal = new Map<string, Found>();
   const notes: string[] = [];
-  let truncated = false;
+  /** The scan caps that were reached, said in the view. */
+  const limits = new Set<string>();
+  let instructionCount = 0;
+  let memoryCount = 0;
   const mode = flags.instructionFiles ?? 'claude-md-or-agents-md';
+  const excludes = compileGlobs(flags.claudeMdExcludes);
 
   const add = (p: string, scope: ContextScope, kind: ContextKind, load: ContextLoad, extra: Partial<ContextFile> = {}, root = true): Found | undefined => {
     const r = real(p);
     const had = byReal.get(r);
     if (had) return had;
-    if (found.length >= MAX_FILES) {
-      truncated = true;
+    // Memory has its own cap, so a big repository never pushes the memories out.
+    const isMemory = scope === 'memory';
+    if (isMemory ? memoryCount >= MAX_MEMORY_FILES : instructionCount >= MAX_FILES) {
+      limits.add(isMemory ? `memory files (${MAX_MEMORY_FILES})` : `instruction files (${MAX_FILES})`);
       return undefined;
     }
     let st: fs.Stats;
@@ -620,6 +779,8 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     const f: Found = { file, real: r, content, root };
     found.push(f);
     byReal.set(r, f);
+    if (isMemory) memoryCount++;
+    else instructionCount++;
     return f;
   };
 
@@ -629,13 +790,16 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     if (flags.disableClaudeMds) return { load: 'off', note: 'CLAUDE_CODE_DISABLE_CLAUDE_MDS is set: no instruction files load.' };
     if (scope === 'managed') return {};
     if (mode === 'managed-only') return { load: 'off', note: 'instructionFiles is "managed-only": only managed files and auto memory load.' };
-    const pat = excludedBy(flags.claudeMdExcludes, p);
+    const pat = excludes.match(p);
     return pat ? { load: 'off', note: `Excluded by claudeMdExcludes (${clip(pat, 80)}).` } : {};
   };
 
   const addInstruction = (p: string, scope: ContextScope, kind: ContextKind, load: ContextLoad, extra: Partial<ContextFile> = {}) => {
+    if (!isFile(p)) return undefined;
     const g = gate(scope, p);
-    return add(p, scope, kind, g.load ?? load, g.note ? { ...extra, loadNote: g.note } : extra);
+    const f = add(p, scope, kind, g.load ?? load, g.note ? { ...extra, loadNote: g.note } : extra);
+    if (f && g.load) f.gated = true;
+    return f;
   };
 
   const addRules = (dir: string, scope: ContextScope, baseLoad: ContextLoad, extra: Partial<ContextFile>, demandNote?: string) => {
@@ -675,7 +839,7 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
   addInstruction(path.join(managedDir, 'CLAUDE.md'), 'managed', 'claude-md', 'startup', { readOnly: true, loadNote: 'Organization-managed policy instructions.' });
   if (flags.managedClaudeMd?.text) {
     const text = flags.managedClaudeMd.text;
-    if (found.length < MAX_FILES) {
+    if (instructionCount < MAX_FILES) {
       const file: ContextFile = {
         id: contextId('managed-setting', flags.managedClaudeMd.file),
         path: flags.managedClaudeMd.file,
@@ -691,6 +855,7 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
         readOnly: true,
       };
       found.push({ file, real: `${flags.managedClaudeMd.file}#claudeMd`, content: text, root: false });
+      instructionCount++;
     }
   }
 
@@ -707,11 +872,11 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     folderReal = real(folder);
     for (const dir of folderChain(folder, home)) addFolder(dir, path.resolve(dir) === folder ? 'root' : 'parent', 'startup', path.resolve(dir) === folder ? undefined : 'In a parent folder of the workspace.');
     const nested = nestedFolders(folder);
-    if (nested.truncated) truncated = true;
+    if (nested.truncated) limits.add(`folders searched for nested files (${NESTED_MAX_DIRS} folders, ${NESTED_MAX_DEPTH} levels)`);
     let kept = 0;
     for (const dir of nested.dirs) {
       if (kept >= NESTED_MAX_FILES) {
-        truncated = true;
+        limits.add(`files in subfolders (${NESTED_MAX_FILES})`);
         break;
       }
       const before = found.length;
@@ -727,6 +892,7 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
   const importable = (f: Found) => f.content !== undefined && f.file.kind !== 'memory' && f.file.kind !== 'memory-index' && f.file.kind !== 'managed-setting';
   const rank: Record<ContextLoad, number> = { startup: 0, demand: 1, off: 2 };
   let frontier: Array<{ f: Found; depth: number; chain: Set<string> }> = found.filter((f) => f.root && importable(f)).map((f) => ({ f, depth: 0, chain: new Set([f.real]) }));
+  const edges: Array<[from: Found, to: Found]> = [];
   while (frontier.length) {
     const next: typeof frontier = [];
     for (const { f, depth, chain } of frontier) {
@@ -752,8 +918,9 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
         if (!t) {
           t = add(target, f.file.scope === 'memory' ? 'project' : f.file.scope, 'import', load, { depth: depth + 1, external: external || undefined, loadNote: external ? 'Outside the project: Claude Code asks once per project before loading imports from outside it.' : undefined }, false);
           if (t) next.push({ f: t, depth: depth + 1, chain: new Set([...chain, r]) });
-        } else if (rank[load] < rank[t.file.load] && t.file.kind === 'import') t.file.load = load;
+        }
         if (!t) continue;
+        edges.push([f, t]);
         imports.push({ raw: clip(raw, 200), id: t.file.id });
         const by = (t.file.importedBy ??= []);
         if (!by.includes(f.file.id) && by.length < 50) by.push(f.file.id);
@@ -762,11 +929,28 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     }
     frontier = next;
   }
+  // A file loads as early as the earliest file that imports it (an AGENTS.md, a nested CLAUDE.md or
+  // a path-scoped rule imported by the root CLAUDE.md loads at startup), and so do its own imports.
+  // Files a setting leaves out stay out. Loads only move earlier, so this ends.
+  const LOAD_TEXT: Record<ContextLoad, string> = { startup: 'at startup', demand: 'on demand', off: 'not at all' };
+  const own = new Map<Found, { load: ContextLoad; note?: string }>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [from, to] of edges) {
+      if (to.gated || rank[from.file.load] >= rank[to.file.load]) continue;
+      if (!own.has(to)) own.set(to, { load: to.file.load, note: to.file.loadNote });
+      const was = own.get(to)!;
+      to.file.load = from.file.load;
+      if (to.file.kind !== 'import') to.file.loadNote = clip(`Loaded ${LOAD_TEXT[from.file.load]} because ${from.file.display} imports it (by itself: ${LOAD_TEXT[was.load]}${was.note ? `; ${was.note}` : ''}).`, 400);
+      changed = true;
+    }
+  }
 
   // auto memory
   let memoryDir: string | undefined;
   let memoryDirExists = false;
   let memoryIndex: ContextMemoryView['memoryIndex'];
+  let memoryReadOnly: string | undefined;
   const memoryEnabled = flags.autoMemoryEnabled !== false && !flags.disableAutoMemory;
   const memoryNote = flags.disableAutoMemory
     ? 'CLAUDE_CODE_DISABLE_AUTO_MEMORY is set: Claude neither reads nor writes auto memory.'
@@ -782,7 +966,8 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     } catch {
       memoryDirExists = false;
     }
-    if (memoryDirExists) memoryIndex = scanMemory(memoryDir, memoryEnabled, add, found);
+    memoryReadOnly = memoryDirProblem(memoryDir, { configDir: o.configDir, projectsDir: o.projectsDir, home, from: flags.autoMemoryDirectoryFrom });
+    if (memoryDirExists) memoryIndex = scanMemory(memoryDir, { enabled: memoryEnabled, writable: !memoryReadOnly, limit: (what) => limits.add(what) }, add, found);
   }
 
   // what the latest session loaded
@@ -821,6 +1006,7 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
   }
   if (flags.instructionFiles && flags.instructionFiles !== 'claude-md-or-agents-md') notes.push(`instructionFiles is "${clip(flags.instructionFiles, 40)}" (an undocumented option; the default loads AGENTS.md only where a folder has no CLAUDE.md).`);
   if (flags.claudeMdExcludes?.length) notes.push(`claudeMdExcludes leaves out files matching ${clip(flags.claudeMdExcludes.join(', '), 200)}.`);
+  if (excludes.ignored) notes.push(`${excludes.ignored} claudeMdExcludes pattern${excludes.ignored === 1 ? ' is' : 's are'} too long or too complex and ${excludes.ignored === 1 ? 'is' : 'are'} not applied here.`);
   if (flags.disableClaudeMds) notes.push('CLAUDE_CODE_DISABLE_CLAUDE_MDS is set: Claude Code loads no instruction files.');
   const exists = (p: string) => isFile(p);
   return {
@@ -835,12 +1021,14 @@ export function scanContext(o: ContextScanOptions): ContextMemoryView {
     startupTokens: estimateTokens(startupChars),
     session,
     notes,
-    truncated: truncated || undefined,
+    truncated: limits.size ? true : undefined,
+    limits: limits.size ? [...limits] : undefined,
+    memoryReadOnly,
     canCreate: {
       project: !!folder && !exists(path.join(folder, 'CLAUDE.md')),
       local: !!folder && !exists(path.join(folder, 'CLAUDE.local.md')),
       user: !exists(path.join(o.configDir, 'CLAUDE.md')),
-      memory: !!memoryDir,
+      memory: !!memoryDir && !memoryReadOnly,
     },
   };
 }
@@ -852,7 +1040,13 @@ function memoryIndexStartupChars(content: string | undefined): number {
 }
 
 /** MEMORY.md and the memory files of a memory folder, added through `add`; returns the index's state. */
-function scanMemory(memDir: string, enabled: boolean, add: (p: string, scope: ContextScope, kind: ContextKind, load: ContextLoad, extra?: Partial<ContextFile>, root?: boolean) => Found | undefined, found: Found[]): ContextMemoryView['memoryIndex'] {
+function scanMemory(
+  memDir: string,
+  o: { enabled: boolean; writable: boolean; limit: (what: string) => void },
+  add: (p: string, scope: ContextScope, kind: ContextKind, load: ContextLoad, extra?: Partial<ContextFile>, root?: boolean) => Found | undefined,
+  found: Found[],
+): ContextMemoryView['memoryIndex'] {
+  const enabled = o.enabled;
   const indexPath = path.join(memDir, 'MEMORY.md');
   const off = enabled ? undefined : 'Auto memory is off.';
   const index = add(indexPath, 'memory', 'memory-index', enabled ? 'startup' : 'off', { loadNote: off ?? 'The index: loaded into every session (one line per memory).' }, false);
@@ -866,10 +1060,14 @@ function scanMemory(memDir: string, enabled: boolean, add: (p: string, scope: Co
       return;
     }
     for (const e of ents) {
-      if (files.length >= MAX_MEMORY_FILES || e.name.startsWith('.')) continue;
+      if (e.name.startsWith('.')) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory() && depth < 1) list(p, depth + 1);
-      else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith('.md') && !(depth === 0 && e.name === 'MEMORY.md')) files.push(p);
+      // The index in any case (memory.md is MEMORY.md on a case-insensitive file system).
+      else if ((e.isFile() || e.isSymbolicLink()) && e.name.toLowerCase().endsWith('.md') && !(depth === 0 && e.name.toLowerCase() === 'memory.md')) {
+        if (files.length >= MAX_MEMORY_FILES) o.limit(`memory files (${MAX_MEMORY_FILES})`);
+        else files.push(p);
+      }
     }
   };
   list(memDir, 0);
@@ -879,9 +1077,10 @@ function scanMemory(memDir: string, enabled: boolean, add: (p: string, scope: Co
     if (!f || f.file.kind !== 'memory') continue;
     const meta = f.content !== undefined ? memoryMetaOf(f.content) : { typeValid: false, problem: f.file.error };
     f.file.memory = { ...meta, inIndex: false };
-    // A plain file directly in the memory folder (not a link) may be deleted from here.
+    // A plain file directly in the memory folder (not a link) may be deleted from here, unless the
+    // folder is read-only here (see memoryDirProblem).
     try {
-      f.file.deletable = path.dirname(f.file.path) === path.resolve(memDir) && !fs.lstatSync(p).isSymbolicLink();
+      f.file.deletable = o.writable && path.dirname(f.file.path) === path.resolve(memDir) && !fs.lstatSync(p).isSymbolicLink() && !sameFile(p, indexPath);
     } catch {
       f.file.deletable = false;
     }
@@ -952,7 +1151,8 @@ export function readContextContent(f: Pick<ContextFile, 'id' | 'path' | 'kind'>,
 // ---------------------------------------------------------------- create
 
 /** Why a name cannot be a memory's file name (a kebab-case slug: one safe path segment), or undefined. */
-export const validateMemoryName = (name: unknown) => validateAgentName(name, 'testing-commands');
+export const validateMemoryName = (name: unknown) =>
+  validateAgentName(name, 'testing-commands') ?? (typeof name === 'string' && /^memory$/i.test(name) ? '"memory" is taken by the index (MEMORY.md); pick another name.' : undefined);
 export const validateMemoryDescription = (d: unknown) => validateDescription(d, 'Describe the memory in one line: recall reads it to decide when the memory is relevant.');
 
 /** "paused-workflows" → "Paused workflows". */
@@ -961,7 +1161,7 @@ export const memoryTitleOf = (name: string) => name.replace(/-+/g, ' ').trim().r
 /** A new memory file in Claude Code's format. Values are JSON-quoted, which YAML reads as double-quoted scalars. */
 export function memoryTemplate(o: { name: string; description: string; type: MemoryType }): string {
   const body = o.type === 'feedback' || o.type === 'project' ? ['The fact, in one or two sentences.', '', '**Why:** …', '', '**How to apply:** …'] : ['The fact, in one or two sentences.'];
-  return ['---', `name: ${o.name}`, `description: ${JSON.stringify(o.description.trim())}`, 'metadata:', `  type: ${o.type}`, '---', '', ...body, ''].join('\n');
+  return ['---', `name: ${JSON.stringify(o.name)}`, `description: ${JSON.stringify(o.description.trim())}`, 'metadata:', `  type: ${o.type}`, '---', '', ...body, ''].join('\n');
 }
 /** Line (0-based) of the body in memoryTemplate(), where the editor cursor goes. */
 export const MEMORY_TEMPLATE_BODY_LINE = 7;
@@ -998,6 +1198,37 @@ export function checkMemoryDir(memDir: string, root?: string): { error?: string 
     }
   }
   return {};
+}
+
+/** Folders of Claude's config folder that hold other things than memories. */
+const CONFIG_SUBFOLDERS = ['rules', 'commands', 'agents', 'skills', 'hooks', 'plugins', 'output-styles', 'workflow-lens', 'sessions', 'todos', 'shell-snapshots', 'ide', 'statsig'];
+
+/**
+ * Why the extension must not create or delete memories in `memDir`, or undefined. A custom folder
+ * (autoMemoryDirectory) set in project or local settings, which live in the repository, is shown
+ * but read-only; and whoever set it, never a filesystem root, the home folder, Claude's config
+ * folder or one of its other subfolders, the projects folder itself, or anything in the projects
+ * folder but a project's `memory` folder.
+ */
+export function memoryDirProblem(memDir: string, o: { configDir: string; projectsDir: string; home?: string; from?: { scope: string; file: string } }): string | undefined {
+  const projects = realOfExisting(o.projectsDir);
+  const r = realOfExisting(memDir);
+  const custom = !inside(path.resolve(o.projectsDir), path.resolve(memDir));
+  if (custom && o.from && (o.from.scope === 'project' || o.from.scope === 'local')) {
+    return `The memory folder comes from autoMemoryDirectory in ${clip(o.from.file, 300)}, a file in the repository, so it is read-only here: set autoMemoryDirectory in your user settings to manage it from here.`;
+  }
+  const cfg = realOfExisting(o.configDir);
+  const why = (what: string) => `The memory folder (${clip(r, 300)}) is ${what}, so it is read-only here.`;
+  if (path.dirname(r) === r) return why('a filesystem root');
+  if (r === realOfExisting(o.home ?? os.homedir())) return why('your home folder');
+  if (inside(r, cfg)) return why('Claude’s config folder or a folder that contains it');
+  if (CONFIG_SUBFOLDERS.some((d) => inside(path.join(cfg, d), r))) return why('in a Claude config folder that holds something else');
+  if (inside(r, projects)) return why('the projects folder or a folder that contains it');
+  if (inside(projects, r)) {
+    const rel = path.relative(projects, r).split(path.sep);
+    if (rel.length !== 2 || rel[1] !== 'memory') return why('in the projects folder but not a project’s memory folder');
+  }
+  return undefined;
 }
 
 /** The real path of the nearest existing parent of `p` (itself included), with the rest of `p` appended. */
@@ -1051,6 +1282,15 @@ export function createMemory(memDir: string, o: { name: string; description: str
     const code = (e as NodeJS.ErrnoException).code;
     return code === 'EEXIST' ? { error: `${where.file} already exists; nothing was changed.`, exists: true } : { error: `could not create ${where.file}: ${(e as Error).message}` };
   }
+  // Never the index itself under another name (a case-insensitive file system, a hard link).
+  if (sameFile(where.file, index)) {
+    try {
+      fs.unlinkSync(where.file); // the file this call just created
+    } catch {
+      /* already gone */
+    }
+    return { error: 'That name is the memory index (MEMORY.md) on this file system; nothing was created.' };
+  }
   const line = memoryIndexLine(o.title?.trim() || memoryTitleOf(o.name), path.basename(where.file), o.description);
   try {
     let text = '';
@@ -1064,6 +1304,17 @@ export function createMemory(memDir: string, o: { name: string; description: str
     return { error: `created ${where.file}, but could not add its line to MEMORY.md: ${(e as Error).message}` };
   }
   return { file: where.file, index, line };
+}
+
+/** Both paths name the same file (device and inode). */
+function sameFile(a: string, b: string): boolean {
+  try {
+    const x = fs.statSync(a);
+    const y = fs.statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
 }
 
 /** Writes a file through a temporary file in the same folder and a rename. */
@@ -1128,7 +1379,7 @@ const DELETABLE_NAMES = new Set(['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md']);
 export function checkContextDeletable(file: string, kind: ContextKind, root: string): { path: string } | { error: string } {
   if (typeof file !== 'string' || !path.isAbsolute(file) || file.includes('\0')) return { error: 'The path is not absolute.' };
   const base = path.basename(file);
-  if (kind === 'memory-index' || base === 'MEMORY.md') return { error: 'MEMORY.md is the memory index; edit it instead.' };
+  if (kind === 'memory-index' || base.toLowerCase() === 'memory.md') return { error: 'MEMORY.md is the memory index; edit it instead.' };
   if (kind === 'claude-md' || kind === 'agents-md') {
     if (!DELETABLE_NAMES.has(base)) return { error: 'Only CLAUDE.md, CLAUDE.local.md and AGENTS.md files can be deleted here.' };
   } else if (kind === 'rule' || kind === 'memory') {
@@ -1152,6 +1403,7 @@ export function checkContextDeletable(file: string, kind: ContextKind, root: str
   }
   if (r === realRoot || !inside(realRoot, r)) return { error: 'The file is not inside the folder it belongs to.' };
   if (kind === 'memory' && path.dirname(r) !== realRoot) return { error: 'The memory is not directly in the memory folder.' };
+  if (kind === 'memory' && sameFile(r, path.join(realRoot, 'MEMORY.md'))) return { error: 'MEMORY.md is the memory index; edit it instead.' };
   if (kind === 'rule' && !r.split(path.sep).includes('rules')) return { error: 'The rule is not in a rules folder.' };
   return { path: r };
 }

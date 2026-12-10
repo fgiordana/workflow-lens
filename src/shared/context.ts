@@ -154,6 +154,10 @@ export interface ContextMemoryView {
   notes: string[];
   /** A scan cap was reached: some files may be missing. */
   truncated?: boolean;
+  /** Which caps were reached. */
+  limits?: string[];
+  /** Why memories cannot be created or deleted here (the folder is shown read-only). */
+  memoryReadOnly?: string;
   /** Where a new project / local / user CLAUDE.md would go (the ones that do not exist yet). */
   canCreate: { project: boolean; local: boolean; user: boolean; memory: boolean };
 }
@@ -344,7 +348,7 @@ export interface ContextView {
 /** Context file ids: 'c' + 16 hex digits (a hash), with a counter suffix on a collision. */
 export const CONTEXT_ID_RE = /^c[0-9a-f]{16}(?:-\d{1,4})?$/;
 /** Settings source ids. */
-export const SETTINGS_SOURCE_ID_RE = /^(?:user|project|local|managed|mdm|dropin-\d{1,3})$/;
+export const SETTINGS_SOURCE_ID_RE = /^(?:user|project|local|managed|mdm|dropin-[0-9a-f]{12})$/;
 /** A settings path segment from the webview (keys of real settings files are short). */
 const PATH_SEGMENT_MAX = 200;
 export const ENV_KEY_RE = /^[^\u0000-\u001f]{1,200}$/;
@@ -400,6 +404,17 @@ export function parseContextView(m: unknown): { visible: boolean; folder: string
   const tab: ContextTab = o.tab === 'settings' ? 'settings' : 'memory';
   const selected = typeof o.selected === 'string' && CONTEXT_ID_RE.test(o.selected) ? o.selected : null;
   return { visible: o.visible, folder, tab, selected };
+}
+
+/**
+ * A value for a non-modal notification (which renders [text](link) syntax): control characters
+ * and square brackets removed, clipped.
+ */
+export function noticeText(v: unknown, max = 300): string {
+  const t = String(v ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    .replace(/[[\]]/g, '');
+  return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
 /** "1.2k" style character counts. */
