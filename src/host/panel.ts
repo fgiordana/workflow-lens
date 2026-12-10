@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, TaskRef, WebviewToHost } from '../shared/protocol';
-import { SESSION_ID_RE, TASK_ID_RE, parseAgentRef, type WorkflowStore } from '../data/store';
+import { RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE, parseAgentRef, runStateView, type WorkflowStore } from '../data/store';
 import { readOutputTail } from '../data/output';
 import type { ControlClient } from './control';
 import { parseDefRef } from '../shared/definitions';
@@ -40,6 +40,9 @@ export class DashboardPanel implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private selected?: AgentRef;
   private selectedTask?: TaskRef;
+  /** The run the dashboard shows: its logs and result are sent apart from the state. */
+  private selectedRun?: string;
+  private lastRunOutputJson = '';
   private ready = false;
   private pendingSelect?: PanelSelect;
   private stateTimer?: NodeJS.Timeout;
@@ -109,6 +112,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.stateTimer = setTimeout(() => {
       this.stateTimer = undefined;
       this.sendState();
+      this.sendRunOutput(false);
       this.sendDetail(false);
       this.sendOutput(false);
     }, delay);
@@ -124,7 +128,8 @@ export class DashboardPanel implements vscode.Disposable {
     const snap = this.store.getSnapshot();
     this.post({
       type: 'state',
-      runs: snap.runs,
+      // Without logs and results (most of the size): the selected run's come in runOutput.
+      runs: snap.runs.map(runStateView),
       tasks: snap.tasks,
       agents: snap.agents,
       sessions: snap.sessions,
@@ -143,6 +148,16 @@ export class DashboardPanel implements vscode.Disposable {
     if (!force && json === this.lastDefsJson) return;
     this.lastDefsJson = json;
     this.post({ type: 'definitions', defs, projectScope: !!this.defs.scope.workspaceRoot });
+  }
+
+  /** The selected run's logs and result, when they changed (they only change with its final file). */
+  private sendRunOutput(force: boolean) {
+    if (!this.ready || !this.selectedRun) return;
+    const out = this.store.getRunOutput(this.selectedRun) ?? { runId: this.selectedRun, logs: [] };
+    const json = JSON.stringify(out);
+    if (!force && json === this.lastRunOutputJson) return;
+    this.lastRunOutputJson = json;
+    this.post({ type: 'runOutput', ...out });
   }
 
   private sendDetail(force: boolean) {
@@ -240,6 +255,13 @@ export class DashboardPanel implements vscode.Disposable {
           this.pendingSelect = undefined;
         }
         break;
+      case 'selectRun': {
+        const id = typeof m.runId === 'string' && RUN_ID_RE.test(m.runId) ? m.runId : undefined;
+        this.selectedRun = id;
+        this.lastRunOutputJson = '';
+        if (id) this.sendRunOutput(true);
+        break;
+      }
       case 'selectAgent': {
         const ref = parseAgentRef(m.ref);
         this.selected = ref && (ref.scope !== 'run' || this.store.getRun(ref.runId)) ? ref : undefined;

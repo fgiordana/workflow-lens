@@ -74,7 +74,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
       item.id = `run:${r.runId}`;
       item.iconPath = icon(RUN_ICON[r.status]);
       const elapsed = r.startedAt ? fmtDuration((r.endedAt ?? now) - r.startedAt) : '';
-      item.description = [r.status, `${r.totals.agentsDone}/${r.totals.agentsTotal}`, elapsed, showCost ? fmtCostShort(r.totals.cost) : ''].filter(Boolean).join(' · ');
+      item.description = [r.status, `${r.totals.agentsDone}/${r.totals.agentsTotal}`, elapsed, showCost ? fmtCostShort(r.totals.cost) : '', r.loading ? 'loading…' : ''].filter(Boolean).join(' · ');
       const active = r.status === 'running' || r.status === 'stalled';
       item.contextValue = active ? 'run:active' : 'run:inactive';
       const md = new vscode.MarkdownString(undefined, true);

@@ -1,4 +1,4 @@
-import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
+import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView } from '../../shared/protocol';
 import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { bridgeBadge } from '../../shared/bridge';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
@@ -18,14 +18,21 @@ export function RunPanel(props: {
   bridge: BridgeInfo;
   onUi: (p: Partial<UiState>) => void;
   onSelectAgent: (key: string | null) => void;
+  /** The run's logs and result, which the host sends apart from the state (see RunView.logs). */
+  output?: RunOutput | null;
 }) {
   const { run: r, now, ui } = props;
+  // A host that still sends logs and result inline (the preview) works too.
+  const logs = props.output?.logs ?? r.logs;
+  const result = props.output ? props.output.result : r.result;
+  const logCount = r.logCount ?? logs.length;
+  const outputPending = !props.output && (logCount > logs.length || (!!r.hasResult && r.result === undefined));
   const end = r.endedAt ?? (isActive(r) ? now : r.lastActivity ?? now);
   const elapsed = r.startedAt ? fmtDuration(end - r.startedAt) : '–';
   const tok = r.totals.tokens;
   const running = r.agents.filter((a) => a.status === 'running').length;
   const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
-  const hasResult = r.result !== undefined || !!r.error;
+  const hasResult = !!r.hasResult || result !== undefined || !!r.error;
   const showCost = useShowCost();
   return (
     <section class="run">
@@ -92,7 +99,7 @@ export function RunPanel(props: {
           <Icon name="graph-line" /> Timeline
         </button>
         <button role="tab" aria-selected={ui.tab === 'logs'} class={ui.tab === 'logs' ? 'on' : ''} onClick={() => props.onUi({ tab: 'logs' })}>
-          <Icon name="output" /> Logs <span class="count">{r.logs.length}</span>
+          <Icon name="output" /> Logs <span class="count">{logCount}</span>
         </button>
         <button role="tab" aria-selected={ui.tab === 'result'} class={ui.tab === 'result' ? 'on' : ''} onClick={() => props.onUi({ tab: 'result' })}>
           <Icon name={r.error ? 'error' : 'output'} /> Result {hasResult && <span class={`count ${r.error ? 'tone-bg-err' : ''}`}>{r.error ? '!' : '1'}</span>}
@@ -102,12 +109,14 @@ export function RunPanel(props: {
       <div class="tab-body">
         {ui.tab === 'timeline' && <Timeline run={r} now={now} selected={ui.agentKey ?? null} onSelect={props.onSelectAgent} />}
         {ui.tab === 'logs' &&
-          (r.logs.length ? (
+          (logs.length ? (
             <ol class="logs">
-              {r.logs.map((l) => (
+              {logs.map((l) => (
                 <li>{l}</li>
               ))}
             </ol>
+          ) : outputPending ? (
+            <Empty icon="loading~spin" title="Loading logs…" />
           ) : (
             <Empty icon="output" title="No log messages yet">
               Messages from the script's <code>log()</code> calls appear here when Claude Code writes the run's final state.
@@ -117,7 +126,9 @@ export function RunPanel(props: {
           (hasResult ? (
             <div class="result">
               {r.error && <pre class="error-block">{r.error}</pre>}
-              {r.result !== undefined && r.result !== null && <ResultView value={r.result} />}
+              {result !== undefined && result !== null && <ResultView value={result} />}
+              {outputPending && <Empty icon="loading~spin" title="Loading the result…" />}
+              {props.output?.truncated && <p class="muted">Very long values are cut where marked "truncated".</p>}
             </div>
           ) : (
             <Empty icon="hourglass" title={isActive(r) ? 'Still running' : 'No result'}>

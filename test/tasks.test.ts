@@ -239,6 +239,21 @@ test('BackgroundTaskTracker: task_status snapshots, Monitors, agents and workflo
   tr.ingest(enqueue(90, '<task-id>wflow0001</task-id>\n<status>completed</status>\n<summary>Dynamic workflow "x" completed</summary>'));
   assert.equal(tr.workflowTaskOf('wf_abc123-def'), 'wflow0001');
   assert.equal(tr.workflowTasks.get('wflow0001')?.status, 'completed');
+  // A resume is a new launch with its own task id: its time is kept apart from status times.
+  tr.ingest(result('toolu_w2', 100, { status: 'async_launched', taskId: 'wflow0002', taskType: 'local_workflow', runId: 'wf_abc123-def' }));
+  tr.ingest(enqueue(110, '<task-id>wflow0002</task-id>\n<status>killed</status>\n<summary>Dynamic workflow "x" stopped</summary>'));
+  const launchesOf = (runId: string) => [...tr.workflowTasks.values()].filter((w) => w.runId === runId).map((w) => w.launchedAt);
+  assert.deepEqual(launchesOf('wf_abc123-def'), [T0 + 80_000, T0 + 100_000]);
+  assert.equal(tr.workflowTaskOf('wf_abc123-def'), 'wflow0002', 'the latest launch');
+  assert.deepEqual(launchesOf('wf_other-run1'), []);
+  // Run ids follow the shared layout rule (claude-layout.mjs): one the store never lists is not recorded.
+  const long = `wf_${'x'.repeat(41)}`;
+  tr.ingest(result('toolu_w3', 120, { status: 'async_launched', taskId: 'wflow0003', taskType: 'local_workflow', runId: long }));
+  tr.ingest(enqueue(130, '<task-id>wflow0004</task-id>\n<status>completed</status>\n<summary>Dynamic workflow "y" (run wf_bad) completed</summary>'));
+  assert.equal(tr.workflowTasks.get('wflow0003')?.runId, undefined);
+  assert.equal(tr.workflowTasks.get('wflow0004')?.runId, undefined);
+  tr.ingest(enqueue(140, '<task-id>wflow0005</task-id>\n<status>completed</status>\n<summary>Dynamic workflow "z" (run wf_good01-abc) completed</summary>'));
+  assert.equal(tr.workflowTasks.get('wflow0005')?.runId, 'wf_good01-abc');
   assert.deepEqual([...tr.tasks.keys()].sort(), ['bmonit01', 'bpersi01', 'bsnap001']);
 
   // Garbage is tolerated.
