@@ -30,7 +30,7 @@ export interface UiState {
   filter: 'active' | 'finished' | 'all';
   search: string;
   tab: 'timeline' | 'logs' | 'result';
-  inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens';
+  inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens' | 'requests';
   /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
   sidebarWidth?: number;
 }
