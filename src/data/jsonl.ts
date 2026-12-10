@@ -20,6 +20,11 @@ export interface JsonlTailOptions {
    * memory. The longest lines Claude Code writes (tool results with images) are a few MB.
    */
   maxLineBytes?: number;
+  /**
+   * Read only the last this-many bytes of the file the first time (the partial line at the cut
+   * is dropped). A file that is replaced or truncated later is read from its start.
+   */
+  initialTailBytes?: number;
 }
 
 export interface ReadResult {
@@ -48,6 +53,9 @@ export class JsonlTail {
   private ino = 0;
   private readonly maxChunk: number;
   private readonly maxLine: number;
+  private readonly initialTail: number;
+  /** Bytes at the start of the file that the first read skipped. */
+  skippedBytes = 0;
   private readonly accept?: (buf: Buffer, start: number, end: number) => boolean;
   private readonly reject?: (buf: Buffer, start: number, end: number) => boolean;
   /** Lines dropped because they were longer than maxLineBytes. */
@@ -56,6 +64,7 @@ export class JsonlTail {
   constructor(readonly file: string, opts: JsonlTailOptions = {}) {
     this.maxChunk = Math.max(1024, opts.maxChunk ?? 8 * 1024 * 1024);
     this.maxLine = Math.max(1024, opts.maxLineBytes ?? DEFAULT_MAX_LINE);
+    this.initialTail = opts.initialTailBytes !== undefined && opts.initialTailBytes > 0 ? opts.initialTailBytes : Infinity;
     const pf = opts.prefilter;
     if (Array.isArray(pf)) {
       const needles = pf.filter((n) => n.length).map((n) => Buffer.from(n, 'utf8'));
@@ -90,10 +99,12 @@ export class JsonlTail {
       return { entries: out, more: false };
     }
     if (st.ino !== this.ino || st.size < this.offset) {
+      const first = this.ino === 0 && st.size > this.initialTail;
       this.ino = st.ino;
-      this.offset = 0;
+      this.offset = first ? st.size - this.initialTail : 0;
+      this.skippedBytes = this.offset;
       this.partial = EMPTY;
-      this.skipping = false;
+      this.skipping = first;
     }
     if (st.size === this.offset) return { entries: out, more: false };
     const budget = opts.maxBytes !== undefined && opts.maxBytes > 0 ? opts.maxBytes : Infinity;

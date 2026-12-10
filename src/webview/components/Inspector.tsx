@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import type { ActivityItem, AgentDetail, SkillDefinition, SkillRef } from '../../shared/protocol';
+import type { ActivityItem, AgentDetail, AgentRef, RequestsView, SkillDefinition, SkillRef } from '../../shared/protocol';
 import { totalTokens } from '../../shared/protocol';
 import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { activitySignal, optionId, uniqueKeys } from '../a11y';
@@ -8,6 +8,7 @@ import { Markdown, ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, toolIcon } from './common';
 import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
+import { Requests } from './Requests';
 import { SkillChips, skillRefFor } from './Skills';
 
 type Tab = UiState['inspectorTab'];
@@ -26,6 +27,9 @@ export function Inspector(props: {
   /** The known skills, and how to show one (links from the skills the agent loaded). */
   skills?: SkillDefinition[];
   onSkill?: (r: SkillRef) => void;
+  /** The Requests tab: what the host sent for the shown agent (view: null = no transcript; absent = no reply yet), and how to ask for more rows. */
+  requests?: { ref: AgentRef; view: RequestsView | null };
+  onMoreRequests?: () => void;
 }) {
   const { detail: d, now, tab } = props;
   const cls = `inspector ${props.full ? 'full' : ''}`;
@@ -57,6 +61,7 @@ export function Inspector(props: {
     ['files', 'Files', 'files', d.files.length],
     ['images', 'Images', 'file-media', d.images.length],
     ['tokens', 'Tokens', 'dashboard'],
+    ['requests', 'Requests', 'arrow-swap'],
   ];
   // Per-agent view state (follow, expanded rows) must not carry over to another agent.
   const agentKey = JSON.stringify(d.ref);
@@ -127,6 +132,7 @@ export function Inspector(props: {
         {tab === 'files' && <Files detail={d} />}
         {tab === 'images' && <Images detail={d} />}
         {tab === 'tokens' && <Tokens detail={d} />}
+        {tab === 'requests' && <Requests key={agentKey} view={props.requests?.view} onMore={props.onMoreRequests ?? (() => {})} />}
       </div>
     </aside>
   );

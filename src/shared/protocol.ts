@@ -107,6 +107,14 @@ export interface AgentSummary {
 export type TaskKind = 'bash' | 'monitor' | 'other';
 export type TaskStatus = 'running' | 'completed' | 'failed' | 'killed' | 'stopped' | 'expired' | 'unknown';
 
+/** One event Claude was told about by a Monitor (its text and when), or the line that ended the stream. */
+export interface TaskEvent {
+  at?: number;
+  text: string;
+  /** The notification that ended the task (exit line), not a watched event. */
+  end?: boolean;
+}
+
 /** A background shell command or Monitor started by the main session or an Agent-tool agent. */
 export interface BackgroundTaskView {
   id: string;
@@ -132,8 +140,18 @@ export interface BackgroundTaskView {
   lastEvent?: string;
   /** Size of the output file, when it exists. */
   outputSize?: number;
+  /** When the output file was last written (as last looked at). */
+  outputMtime?: number;
   /** A non-persistent Monitor's expiry time. */
   expiresAt?: number;
+  /** The tool call that launched it. */
+  launchTool?: 'Bash' | 'Monitor';
+  /** The working directory recorded with the launching tool call. */
+  cwd?: string;
+  /** Monitor events, newest last (bounded). Left out of the `state` message: see `taskEvents`. */
+  eventLog?: TaskEvent[];
+  /** Events dropped from the front of `eventLog` because of its cap. */
+  eventsDropped?: number;
 }
 
 /** An agent started with the Agent tool (foreground or background), outside any workflow. */
@@ -480,6 +498,137 @@ export interface SkillRef {
   name: string;
 }
 
+// ---------------------------------------------------------------- API requests (Requests tab)
+
+/** A piece of a message of an API request or response, clipped for display (the text is untrusted). */
+export interface RequestBlock {
+  kind: 'text' | 'thinking' | 'tool_use' | 'tool_result' | 'image' | 'other';
+  /** Text, thinking, a tool call's input (JSON) or a tool result's text. */
+  text?: string;
+  /** The tool's name (tool_use). */
+  name?: string;
+  /** tool_use id, or the tool_use id a tool_result answers. */
+  toolId?: string;
+  isError?: boolean;
+  /** `text` was cut (it ends with a marker). */
+  truncated?: boolean;
+}
+
+/**
+ * A message added by a request. `blob`: its body was stored in the transcript under its hash;
+ * `transcript`: matched with the assistant or tool-result records of the transcript;
+ * `unresolved`: the request lists it but no body could be found.
+ */
+export interface RequestMessage {
+  role: string;
+  source: 'blob' | 'transcript' | 'unresolved';
+  blocks: RequestBlock[];
+  /** More blocks than are shown. */
+  moreBlocks?: number;
+}
+
+export interface RequestSettings {
+  model?: string;
+  betas: string[];
+  maxTokens?: number;
+  thinking?: string;
+  effort?: string;
+  /** Context management edits, as compact JSON. */
+  contextEdits: string[];
+  /** Where cache breakpoints were placed, e.g. `system[0] (ephemeral)`. */
+  cacheBreakpoints: string[];
+  threadType?: string;
+  /** Requests with the same shape hash used the same system prompt and tool definitions. */
+  shapeHash?: string;
+  /** Messages kept from the previous request's list, and added by this one. */
+  keep?: number;
+  added: number;
+  /** keep + added: how many messages the request carried. */
+  messages: number;
+  /** The history was rewritten: fewer messages are kept than the previous request carried. */
+  rewritten?: boolean;
+}
+
+export interface RequestResponse {
+  messageId?: string;
+  stopReason?: string;
+  model?: string;
+  tokens: TokenUsage;
+  /** Estimated cost of this call; undefined when the model has no known price. */
+  usd?: number;
+  /** Request to the last record of the response. */
+  durationMs?: number;
+  blocks: RequestBlock[];
+  moreBlocks?: number;
+}
+
+export interface RequestRow {
+  /** The request's id in the transcript. */
+  id: string;
+  /** 1-based position among the agent's requests (in the part of the transcript that was read). */
+  n: number;
+  at?: number;
+  model?: string;
+  effort?: string;
+  thinking?: string;
+  querySource?: string;
+  settings: RequestSettings;
+  /** Absent while the response is not written yet, or when it never was (an aborted call). */
+  response?: RequestResponse;
+  /** Short flags such as `cache miss`, `max_tokens`. */
+  flags: string[];
+  /** Messages this request added to the previous one's list. */
+  added: RequestMessage[];
+  /** Why `added` is incomplete, when it is. */
+  addedNote?: string;
+  /** Messages beyond those listed in `added`. */
+  moreAdded?: number;
+}
+
+/** What the transcript records of a request's system prompt and tool definitions. */
+export interface RequestShape {
+  hash: string;
+  system: Array<{ text: string; chars: number; truncated?: boolean }>;
+  tools: Array<{ name: string; chars: number }>;
+  moreTools?: number;
+}
+
+export interface RequestsSummary {
+  calls: number;
+  /** Calls with no response record. */
+  noResponse: number;
+  tokens: TokenUsage;
+  usd: number;
+  /** Tokens from calls of models without a known price (not in usd). */
+  unpricedTokens: number;
+  /** cache read / (input + cache read + cache write), over the calls; undefined without input. */
+  cacheHitRate?: number;
+  models: Array<{ model: string; calls: number }>;
+  firstAt?: number;
+  lastAt?: number;
+}
+
+export interface RequestsView {
+  /** Newest first. */
+  rows: RequestRow[];
+  summary: RequestsSummary;
+  /** Requests found (in the part of the transcript read). */
+  total: number;
+  /** Requests older than the rows kept in memory (not listed). */
+  olderUnlisted: number;
+  /** The most rows the list may show (`rows` is paged up to it). */
+  maxRows: number;
+  /** Bytes of the transcript skipped at its start (only the last part is read), and its size. */
+  skippedBytes: number;
+  fileBytes: number;
+  /** The file is still being read. */
+  loading: boolean;
+  /** The system prompt and tool definitions of the shown calls, by `settings.shapeHash` (a shape whose record was not read is absent). */
+  shapes: RequestShape[];
+  /** Why the transcript could not be read (gone, unreadable). */
+  error?: string;
+}
+
 // ---------------------------------------------------------------- messages
 
 export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
@@ -513,7 +662,13 @@ export type HostToWebview =
   /** The logs and result of the run the webview selected (selectRun), sent again when they change. */
   | ({ type: 'runOutput' } & RunOutput)
   /** The tail of a background task's output file (ANSI and control characters removed). */
-  | { type: 'taskOutput'; sessionId: string; taskId: string; text: string; size: number; truncated: boolean; error?: string }
+  | { type: 'taskOutput'; sessionId: string; taskId: string; text: string; size: number; truncated: boolean; error?: string; mtime?: number; rate?: number }
+  /** The raw end of a task's output file (ANSI kept), `bytes` or more of it, up to the cap; the reply to loadTaskOutput. */
+  | { type: 'taskOutputFull'; sessionId: string; taskId: string; text: string; size: number; from: number; capped: boolean; maxBytes: number; error?: string }
+  /** A Monitor's events (the selected task's), sent when they change. */
+  | { type: 'taskEvents'; sessionId: string; taskId: string; events: TaskEvent[]; dropped: number }
+  /** The API requests of the agent whose Requests tab is open (selectRequests). */
+  | { type: 'agentRequests'; ref: AgentRef; view: RequestsView | null }
   /**
    * Subagent definitions, sent when they change (usage is computed by the webview from `state`).
    * `projectScope`: a workspace is open, so project subagents can be created.
@@ -532,6 +687,12 @@ export type WebviewToHost =
   | { type: 'selectTask'; sessionId: string; taskId: string }
   | { type: 'selectTask'; sessionId: null }
   | { type: 'openTaskOutput'; sessionId: string; taskId: string }
+  /** Open a read-only terminal that streams the task's output file. */
+  | { type: 'followTaskOutput'; sessionId: string; taskId: string; fromStart: boolean }
+  /** Full output mode: the last `bytes` of the output file (null: leave the mode). */
+  | { type: 'loadTaskOutput'; sessionId: string; taskId: string; bytes: number | null }
+  /** The agent whose API requests the Requests tab shows (null: none), and how many rows. */
+  | { type: 'selectRequests'; ref: AgentRef | null; limit?: number }
   | { type: 'action'; runId: string; action: ControlAction }
   | { type: 'openFile'; path: string }
   | { type: 'openScript'; runId: string }
