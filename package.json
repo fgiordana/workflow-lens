@@ -1,7 +1,7 @@
 {
   "name": "workflow-lens",
   "displayName": "Workflow Lens",
-  "description": "Monitor, inspect and manage Claude Code workflows: live agent timeline, transcripts, tokens, files and one-click stop/resume/restart.",
+  "description": "Monitor, inspect and manage Claude Code workflows: live agent timeline, transcripts, tokens, estimated cost, files and one-click stop/resume/restart.",
   "version": "0.1.0",
   "publisher": "local",
   "license": "UNLICENSED",
@@ -248,6 +248,50 @@
           "type": "boolean",
           "default": true,
           "description": "Show a notification when a workflow finishes, fails, stops, or looks stalled."
+        },
+        "workflowLens.showCost": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show estimated costs for runs and agents. This is an API-list-price estimate computed from the token usage in Claude Code's transcripts, not your subscription, invoice or negotiated rates."
+        },
+        "workflowLens.pricing": {
+          "type": "object",
+          "default": {},
+          "markdownDescription": "Override or add model prices for the cost estimate, in USD per million tokens, keyed by model id, for example `{ \"my-gateway-model\": { \"input\": 3, \"output\": 15 }, \"claude-opus-5-5\": { \"output\": 22 } }`. Fields: `input`, `output`, `cacheRead`, `cacheWrite5m`, `cacheWrite1h`. A model without built-in prices needs `input` and `output`. When an entry sets `input`, the cache rates it leaves out derive from it (0.1× read, 1.25× 5-minute write, 2× 1-hour write); otherwise they keep their defaults. `null` removes a model, so its tokens count as unpriced.",
+          "additionalProperties": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "input": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Uncached input tokens, USD per million."
+              },
+              "output": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Output tokens (including thinking), USD per million."
+              },
+              "cacheRead": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Cache hits and refreshes, USD per million."
+              },
+              "cacheWrite5m": {
+                "type": "number",
+                "minimum": 0,
+                "description": "5-minute cache writes, USD per million."
+              },
+              "cacheWrite1h": {
+                "type": "number",
+                "minimum": 0,
+                "description": "1-hour cache writes, USD per million."
+              }
+            },
+            "additionalProperties": false
+          }
         }
       }
     }

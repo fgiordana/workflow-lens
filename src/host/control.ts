@@ -102,7 +102,7 @@ export class ControlClient implements vscode.Disposable {
 
   private readAcks() {
     let changed = false;
-    for (const a of this.acks.readNew() as Array<{ id?: string; status?: string; note?: string }>) {
+    for (const a of this.acks.readNew().entries as Array<{ id?: string; status?: string; note?: string }>) {
       const s = a && typeof a.id === 'string' ? this.states.get(a.id) : undefined;
       if (!s) continue;
       const status = String(a.status ?? '');

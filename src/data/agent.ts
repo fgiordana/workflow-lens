@@ -2,8 +2,9 @@
 // prompt, activity feed (tool calls matched with their results), token usage,
 // files touched and images viewed. Defensive: the format is internal to Claude Code.
 import * as path from 'node:path';
-import type { ActivityItem, FileTouch, ImageRef, PromptPart, TokenUsage } from '../shared/protocol';
-import { emptyTokens } from '../shared/protocol';
+import type { ActivityItem, CostEstimate, FileTouch, ImageRef, PromptPart, TokenUsage } from '../shared/protocol';
+import type { PriceTable } from '../shared/pricing';
+import { CostAccumulator, toUsageRecord } from './cost';
 
 const MAX_ACTIVITY = 300;
 const MAX_IO = 3000;
@@ -13,7 +14,6 @@ const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (${s.length - n} more chars)` : s);
-const num = (v: unknown) => (typeof v === 'number' && isFinite(v) ? v : 0);
 
 function textOf(content: Json): string {
   if (typeof content === 'string') return content;
@@ -78,12 +78,13 @@ export class AgentAccumulator {
   activityTotal = 0;
   private sawAssistant = false;
   private pending = new Map<string, ActivityItem>();
-  private usageByMsg = new Map<string, TokenUsage>();
-  private anon = 0;
+  private readonly cost: CostAccumulator;
   private files = new Map<string, FileTouch>();
   private images = new Map<string, ImageRef>();
 
-  constructor(private readonly workspaceRoot?: string) {}
+  constructor(private readonly workspaceRoot?: string, prices?: PriceTable) {
+    this.cost = new CostAccumulator(prices);
+  }
 
   rel = (p: string) => {
     if (!p) return p;
@@ -94,15 +95,16 @@ export class AgentAccumulator {
   };
 
   get tokens(): TokenUsage {
-    const t = emptyTokens();
-    for (const u of this.usageByMsg.values()) {
-      t.input += u.input;
-      t.cacheRead += u.cacheRead;
-      t.cacheWrite += u.cacheWrite;
-      t.output += u.output;
-      t.thinking += u.thinking;
-    }
-    return t;
+    return this.cost.tokens;
+  }
+
+  /** Estimated cost at API list prices, per model. */
+  get costEstimate(): CostEstimate {
+    return this.cost.estimate();
+  }
+
+  reprice(prices: PriceTable) {
+    this.cost.reprice(prices);
   }
 
   getFiles(): FileTouch[] {
@@ -158,19 +160,14 @@ export class AgentAccumulator {
 
   private onAssistant(msg: Json, at?: number) {
     this.sawAssistant = true;
-    if (typeof msg.model === 'string' && !msg.model.startsWith('<')) this.model = msg.model;
+    const model = typeof msg.model === 'string' && msg.model ? msg.model : this.model;
+    if (model && !model.startsWith('<')) this.model = model;
     const u = msg.usage;
     if (u && typeof u === 'object') {
       // One API response can be split across several transcript entries that repeat the
-      // same usage; count it once per message id.
-      const id = typeof msg.id === 'string' ? msg.id : `anon-${this.anon++}`;
-      this.usageByMsg.set(id, {
-        input: num(u.input_tokens),
-        cacheRead: num(u.cache_read_input_tokens),
-        cacheWrite: num(u.cache_creation_input_tokens),
-        output: num(u.output_tokens),
-        thinking: num(u.output_tokens_details?.thinking_tokens),
-      });
+      // same usage; it is counted once per message id (the latest entry wins). Each message is
+      // priced with its own model, so a mid-transcript model switch is costed correctly.
+      this.cost.add(typeof msg.id === 'string' ? msg.id : undefined, toUsageRecord(model, u));
     }
     if (!Array.isArray(msg.content)) return;
     for (const b of msg.content) {

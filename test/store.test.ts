@@ -14,13 +14,13 @@ test('JsonlTail: incremental reads, partial lines, malformed lines, truncation',
   const f = path.join(dir, 'a.jsonl');
   fs.writeFileSync(f, '{"a":1}\n{"b":');
   const t = new JsonlTail(f);
-  assert.deepEqual(t.readNew(), [{ a: 1 }]);
+  assert.deepEqual(t.readNew().entries, [{ a: 1 }]);
   fs.appendFileSync(f, '2}\nnot json\n{"c":3}\n');
-  assert.deepEqual(t.readNew(), [{ b: 2 }, { c: 3 }]);
-  assert.deepEqual(t.readNew(), []);
+  assert.deepEqual(t.readNew().entries, [{ b: 2 }, { c: 3 }]);
+  assert.deepEqual(t.readNew(), { entries: [], more: false });
   fs.writeFileSync(f, '{"d":4}\n'); // shrink => restart
-  assert.deepEqual(t.readNew(), [{ d: 4 }]);
-  assert.deepEqual(new JsonlTail(path.join(dir, 'missing.jsonl')).readNew(), []);
+  assert.deepEqual(t.readNew().entries, [{ d: 4 }]);
+  assert.deepEqual(new JsonlTail(path.join(dir, 'missing.jsonl')).readNew(), { entries: [], more: false });
 });
 
 test('parseScriptMeta: name, description, phases; no evaluation', () => {
@@ -114,7 +114,7 @@ test('WorkflowStore: resumed run marks cached agents, running agents, run status
   assert.equal(two.lastAction, 'Bash: Doing work');
   assert.deepEqual(run.phases.map((p) => p.title), ['A', 'B']);
   assert.equal(run.logs.length, 0, 'logs from a stale final file are not shown as current');
-  const d = store.getAgentDetail(runId, 'k1')!;
+  const d = store.getAgentDetail({ scope: 'run', runId, agentKey: 'k1' })!;
   assert.equal(d.result, 'R1');
 });
 
@@ -136,13 +136,15 @@ test('WorkflowStore: final file describes the run when nothing happened after it
 });
 
 test('WorkflowStore: real data of this project parses without throwing', () => {
-  const ws = path.resolve(__dirname, '..', '..');
+  const ws = path.resolve(__dirname, '..'); // dist-test/ -> repo root
   const dir = path.join(defaultProjectsDir(), projectSlug(ws));
   if (!fs.existsSync(dir)) return; // not on this machine
   const store = new WorkflowStore({ projectsDir: defaultProjectsDir(), projects: [projectSlug(ws)], workspaceRoot: ws, historyDays: 365 });
   store.refresh();
-  for (const r of store.getRuns()) {
+  const snap = store.getSnapshot();
+  for (const r of snap.runs) {
     assert.match(r.runId, /^wf_/);
-    for (const a of r.agents) store.getAgentDetail(r.runId, a.key);
+    assert.ok(r.totals.cost.usd >= 0 && isFinite(r.totals.cost.usd));
+    for (const a of r.agents) store.getAgentDetail({ scope: 'run', runId: r.runId, agentKey: a.key });
   }
 });
