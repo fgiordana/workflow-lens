@@ -56,9 +56,27 @@ export interface PhaseView {
   detail?: string;
 }
 
+/**
+ * One run of a workflow agent call. A call runs more than once when an attempt dies or fails and
+ * a later launch (a resume) runs it again; every attempt's tokens were spent.
+ */
+export interface AgentAttempt {
+  agentId: string;
+  /** The launch of the run it ran in, 1-based. */
+  launch: number;
+  /** done | failed | stopped (died, or was interrupted) | running. */
+  status: AgentStatus;
+  startedAt?: number;
+  lastActivity?: number;
+  toolCalls: number;
+  tokens: TokenUsage;
+  cost: CostEstimate;
+}
+
 export interface AgentSummary {
   /** Stable id within a run (journal key; falls back to agentId). */
   key: string;
+  /** The latest attempt's agent id (see `attempts`). */
   agentId: string;
   label: string;
   phase: string;
@@ -74,6 +92,12 @@ export interface AgentSummary {
   lastAction?: string;
   /** True when the result was replayed from an earlier launch (resume cache). */
   cached: boolean;
+  /**
+   * Workflow agents that ran more than once (an attempt died or failed and a later launch ran the
+   * call again): every attempt, oldest first. `toolCalls`, `tokens` and `cost` then add up all
+   * attempts; the other fields (status, times, model, last action) describe the latest one.
+   */
+  attempts?: AgentAttempt[];
   /** Agents this agent spawned with the Agent tool (session-scoped; see AgentRef). */
   children?: AgentSummary[];
 }
@@ -163,13 +187,36 @@ export interface RunView {
   startedAt?: number;
   endedAt?: number;
   lastActivity?: number;
+  /** How many times the run was launched (the first launch and each resume). */
   launches: number;
   phases: PhaseView[];
+  /** The calls of the current launch, including results replayed from earlier launches (cached). */
   agents: AgentSummary[];
+  /**
+   * Calls of earlier launches that the current launch did not run again (their prompt changed, or
+   * it has not reached them yet): they died, failed or were stopped there. Not counted in
+   * agentsDone / agentsTotal, but their tokens and cost are in `totals`.
+   */
+  superseded?: AgentSummary[];
+  /**
+   * The script's log() messages (final state file). The dashboard's `state` message leaves logs
+   * and result out (they are most of its size): it sends `logCount` and `hasResult` instead, and
+   * the selected run's logs and result come in a `runOutput` message.
+   */
   logs: string[];
-  /** Workflow return value (final state file), if finished. */
+  /** Workflow return value (final state file), if finished; long values are clipped with markers. */
   result?: unknown;
+  /** In the `state` message: how many log messages the run has. */
+  logCount?: number;
+  /** In the `state` message: the run has a result. */
+  hasResult?: boolean;
   error?: string;
+  /** Its files are still being read (large transcripts load progressively): totals are partial. */
+  loading?: boolean;
+  /**
+   * tokens, cost and toolCalls: everything the run spent, in every launch (all attempts,
+   * superseded calls, nested agents). agentsDone / agentsTotal: the current launch's calls.
+   */
   totals: { tokens: TokenUsage; cost: CostEstimate; toolCalls: number; agentsDone: number; agentsTotal: number };
 }
 
@@ -327,6 +374,14 @@ export interface TaskRef {
   taskId: string;
 }
 
+/** A run's logs and result (see RunView.logs). `truncated`: something was clipped (markers show where). */
+export interface RunOutput {
+  runId: string;
+  logs: string[];
+  result?: unknown;
+  truncated?: boolean;
+}
+
 export type HostToWebview =
   | {
       type: 'state';
@@ -340,6 +395,8 @@ export type HostToWebview =
       now: number;
     }
   | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
+  /** The logs and result of the run the webview selected (selectRun), sent again when they change. */
+  | ({ type: 'runOutput' } & RunOutput)
   /** The tail of a background task's output file (ANSI and control characters removed). */
   | { type: 'taskOutput'; sessionId: string; taskId: string; text: string; size: number; truncated: boolean; error?: string }
   /**
@@ -353,6 +410,8 @@ export type HostToWebview =
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'selectAgent'; ref: AgentRef | null }
+  /** The run the dashboard shows, whose logs and result it needs (null: none). */
+  | { type: 'selectRun'; runId: string | null }
   | { type: 'selectTask'; sessionId: string; taskId: string }
   | { type: 'selectTask'; sessionId: null }
   | { type: 'openTaskOutput'; sessionId: string; taskId: string }

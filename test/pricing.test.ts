@@ -155,7 +155,7 @@ test('AgentAccumulator: per-message model with fallback to the last one seen', (
 });
 
 function writeRun(root: string, agents: Record<string, object[]>) {
-  const session = path.join(root, 'proj', 'sess-cost');
+  const session = path.join(root, 'proj', 'c0570000-0000-4000-8000-000000000001'); // a session id
   const runId = 'wf_cost-run1';
   const runDir = path.join(session, 'subagents', 'workflows', runId);
   fs.mkdirSync(runDir, { recursive: true });

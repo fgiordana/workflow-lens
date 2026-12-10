@@ -68,7 +68,7 @@ test('AgentAccumulator: prompt parts, tool matching, usage dedupe, files and ima
 });
 
 function makeRun(root: string, opts: { final?: object; journal: object[]; agents?: Record<string, object[]> }) {
-  const session = path.join(root, 'proj', 'sess-1234-5678');
+  const session = path.join(root, 'proj', '5e551234-5678-4000-8000-000000000001'); // a session id
   const runId = 'wf_test-run1';
   const runDir = path.join(session, 'subagents', 'workflows', runId);
   fs.mkdirSync(runDir, { recursive: true });

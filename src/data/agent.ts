@@ -4,16 +4,56 @@
 import * as path from 'node:path';
 import type { ActivityItem, CostEstimate, FileTouch, ImageRef, PromptPart, TokenUsage } from '../shared/protocol';
 import type { PriceTable } from '../shared/pricing';
+import { clipText as clip } from './clip';
 import { CostAccumulator, toUsageRecord } from './cost';
 
 const MAX_ACTIVITY = 300;
 const MAX_IO = 3000;
 const MAX_TEXT = 8000;
+/**
+ * Retained prompt text (all parts together) and parts kept; what is cut ends with a marker. Real
+ * prompts reach a few hundred thousand characters: these bounds are for runaway ones.
+ */
+export const MAX_PROMPT_CHARS = 1_000_000;
+const MAX_PROMPT_PARTS = 20;
+/** The latest message (an Agent-tool agent's result). */
+export const MAX_RESULT_TEXT = 1_000_000;
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n… (${s.length - n} more chars)` : s);
+/** Bash's own timeout when the call sets none, and the longest it accepts (ms). */
+export const BASH_DEFAULT_TIMEOUT_MS = 120_000;
+export const TOOL_MAX_TIMEOUT_MS = 600_000;
+
+/** A tool call the agent is waiting on (no result yet), with what it declared about how long it may take. */
+export interface PendingTool {
+  id: string;
+  tool: string;
+  at?: number;
+  /** How long the call may legitimately run (Bash `timeout`, default 2 min, at most 10 min). */
+  waitMs?: number;
+  /** A launch that returns at once (Bash run_in_background, a background Agent). */
+  background: boolean;
+  /** The call waits on a child: an Agent (or Task) call, or a Workflow launch. */
+  spawns: boolean;
+  /** The assistant message that made the call (parallel calls share it). */
+  messageId?: string;
+}
+
+function pendingMeta(id: string, name: string, input: Json, at: number | undefined, messageId: string | undefined): PendingTool {
+  const i = input && typeof input === 'object' ? input : {};
+  const declared = typeof i.timeout === 'number' && isFinite(i.timeout) && i.timeout > 0 ? Math.min(i.timeout, TOOL_MAX_TIMEOUT_MS) : undefined;
+  const background = i.run_in_background === true;
+  const base = { id, tool: name, at, messageId };
+  if (name === 'Bash') return { ...base, waitMs: declared ?? BASH_DEFAULT_TIMEOUT_MS, background, spawns: false };
+  if (name === 'Agent' || name === 'Task') return { ...base, background, spawns: !background };
+  if (name === 'Workflow') return { ...base, background: false, spawns: true };
+  return { ...base, waitMs: declared, background: false, spawns: false };
+}
+
+/** Calls made this close before the latest assistant record count as its turn when message ids are missing. */
+const TURN_SLACK_MS = 5000;
 
 function textOf(content: Json): string {
   if (typeof content === 'string') return content;
@@ -77,7 +117,13 @@ export class AgentAccumulator {
   activity: ActivityItem[] = [];
   activityTotal = 0;
   private sawAssistant = false;
+  private promptChars = 0;
   private pending = new Map<string, ActivityItem>();
+  /** What each pending tool call declared (timeout, background), by tool_use id. */
+  private pendingInfo = new Map<string, PendingTool>();
+  /** Timestamp and message id of the latest assistant record: the agent's current turn. */
+  private lastAssistantAt?: number;
+  private lastAssistantId?: string;
   private readonly cost: CostAccumulator;
   private files = new Map<string, FileTouch>();
   private images = new Map<string, ImageRef>();
@@ -115,6 +161,23 @@ export class AgentAccumulator {
     return [...this.images.values()].sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
   }
 
+  /**
+   * The tool calls of the agent's current turn that have no result yet: what it is waiting on.
+   * The turn is the latest assistant message: its calls (one streamed message is written as
+   * several records, possibly seconds apart), or, without message ids, the calls made just
+   * before its latest record. Calls left pending by an earlier turn (a lost result) are not
+   * included: a new turn only starts once every result is in.
+   */
+  pendingTools(): PendingTool[] {
+    if (!this.pendingInfo.size) return [];
+    const id = this.lastAssistantId;
+    const turn = this.lastAssistantAt;
+    return [...this.pendingInfo.values()].filter((p) => {
+      if (id !== undefined && p.messageId !== undefined) return p.messageId === id;
+      return turn === undefined || p.at === undefined || p.at >= turn - TURN_SLACK_MS;
+    });
+  }
+
   ingest(e: Json): void {
     if (!e || typeof e !== 'object') return;
     const at = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : undefined;
@@ -132,7 +195,10 @@ export class AgentAccumulator {
     this.activityTotal++;
     if (this.activity.length > MAX_ACTIVITY) {
       const dropped = this.activity.shift();
-      if (dropped?.pending) this.pending.delete(dropped.id);
+      if (dropped?.pending) {
+        this.pending.delete(dropped.id);
+        this.pendingInfo.delete(dropped.id);
+      }
     }
   }
 
@@ -141,13 +207,20 @@ export class AgentAccumulator {
     if (!this.sawAssistant) {
       const text = textOf(content).trim();
       if (text && !(Array.isArray(content) && content.some((b: Json) => b?.type === 'tool_result'))) {
-        this.prompt.push(promptLabel(text));
+        const left = MAX_PROMPT_CHARS - this.promptChars;
+        if (this.prompt.length < MAX_PROMPT_PARTS && left > 0) {
+          const part = promptLabel(text);
+          const kept = clip(part.text, left);
+          this.promptChars += Math.min(part.text.length, left);
+          this.prompt.push({ label: part.label, text: kept });
+        }
         return;
       }
     }
     if (!Array.isArray(content)) return;
     for (const b of content) {
       if (b?.type !== 'tool_result') continue;
+      this.pendingInfo.delete(String(b.tool_use_id));
       const item = this.pending.get(String(b.tool_use_id));
       if (!item) continue;
       this.pending.delete(item.id);
@@ -160,6 +233,9 @@ export class AgentAccumulator {
 
   private onAssistant(msg: Json, at?: number) {
     this.sawAssistant = true;
+    if (at && isFinite(at) && (this.lastAssistantAt === undefined || at > this.lastAssistantAt)) this.lastAssistantAt = at;
+    const messageId = typeof msg.id === 'string' && msg.id ? msg.id : undefined;
+    this.lastAssistantId = messageId;
     const model = typeof msg.model === 'string' && msg.model ? msg.model : this.model;
     if (model && !model.startsWith('<')) this.model = model;
     const u = msg.usage;
@@ -167,14 +243,14 @@ export class AgentAccumulator {
       // One API response can be split across several transcript entries that repeat the
       // same usage; it is counted once per message id (the latest entry wins). Each message is
       // priced with its own model, so a mid-transcript model switch is costed correctly.
-      this.cost.add(typeof msg.id === 'string' ? msg.id : undefined, toUsageRecord(model, u));
+      this.cost.add(messageId, toUsageRecord(model, u));
     }
     if (!Array.isArray(msg.content)) return;
     for (const b of msg.content) {
       if (!b || typeof b !== 'object') continue;
       if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
         const text = b.text.trim();
-        this.lastText = text;
+        this.lastText = clip(text, MAX_RESULT_TEXT);
         this.push({ id: `t${this.activityTotal}`, at, kind: 'text', title: text.split('\n')[0].slice(0, 160), output: clip(text, MAX_TEXT) });
       } else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) {
         const t = b.thinking.trim();
@@ -191,6 +267,7 @@ export class AgentAccumulator {
         }
         const item: ActivityItem = { id: String(b.id ?? `u${this.activityTotal}`), at, kind: 'tool', tool: name, title, input: clip(inputText, MAX_IO), pending: true };
         this.pending.set(item.id, item);
+        this.pendingInfo.set(item.id, pendingMeta(item.id, name, input, at, messageId));
         this.push(item);
         this.toolCalls++;
         this.lastAction = title;

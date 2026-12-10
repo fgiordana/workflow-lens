@@ -8,6 +8,7 @@ import type {
   BridgeInfo,
   ControlRequestState,
   HostToWebview,
+  RunOutput,
   RunView,
   Section,
   SessionView,
@@ -42,6 +43,7 @@ function App() {
   // The detail / output the host sent last, with the reference it answers (replies can arrive late).
   const [detail, setDetail] = useState<{ ref: AgentRef; detail: AgentDetail | null } | null>(null);
   const [output, setOutput] = useState<TaskOutput | null>(null);
+  const [runOutput, setRunOutput] = useState<RunOutput | null>(null);
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
   const [projectScope, setProjectScope] = useState(false);
   const [showCost, setShowCost] = useState(true);
@@ -73,6 +75,8 @@ function App() {
         setSkew(m.now - Date.now());
       } else if (m.type === 'agentDetail') {
         setDetail({ ref: m.ref, detail: m.detail });
+      } else if (m.type === 'runOutput') {
+        setRunOutput(m);
       } else if (m.type === 'taskOutput') {
         setOutput(m);
       } else if (m.type === 'definitions') {
@@ -102,6 +106,9 @@ function App() {
   const visibleRuns = runs ? filterRuns(runs, ui) : [];
   const run = runs ? (runs.find((r) => r.runId === ui.runId) ?? visibleRuns[0] ?? runs[0]) : undefined;
   const inspectingRun = ui.section === 'runs' && !!run && !!ui.agentKey && run.runId === ui.runId;
+  // The shown run's logs and result are not in `state`: the host sends them for this run only.
+  const shownRunId = ui.section === 'runs' ? (run?.runId ?? null) : null;
+  useEffect(() => post({ type: 'selectRun', runId: shownRunId }), [shownRunId]);
   const wanted: AgentRef | null = inspectingRun && run && ui.agentKey ? runAgentRef(run, ui.agentKey) : ui.section === 'agents' ? (ui.agentRef ?? null) : null;
   const wantedKey = JSON.stringify(wanted);
   useEffect(() => post({ type: 'selectAgent', ref: wanted }), [wantedKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -198,7 +205,16 @@ function App() {
     list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
     main = run ? (
       <>
-        <RunPanel run={run} now={clock} ui={ui} requests={requests} bridge={bridge} onUi={setUi} onSelectAgent={(key) => setUi({ runId: run.runId, agentKey: key })} />
+        <RunPanel
+          run={run}
+          now={clock}
+          ui={ui}
+          requests={requests}
+          bridge={bridge}
+          onUi={setUi}
+          onSelectAgent={(key) => setUi({ runId: run.runId, agentKey: key })}
+          output={runOutput?.runId === run.runId ? runOutput : null}
+        />
         {inspectingRun && inspector(false, () => setUi({ agentKey: null }))}
       </>
     ) : (

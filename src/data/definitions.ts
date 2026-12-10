@@ -18,6 +18,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AgentDefinition, DefSource } from '../shared/protocol';
+import { localSettingsPath, projectAgentsDir, projectSettingsPath, userAgentsDir, userSettingsPath } from '../../bridge/claude-layout.mjs';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -539,8 +540,8 @@ export interface DefinitionScope {
 
 /** Where definitions of an editable source live. */
 export function agentsDir(source: 'project' | 'user', scope: DefinitionScope): string | undefined {
-  if (source === 'user') return path.join(scope.configDir, 'agents');
-  return scope.workspaceRoot ? path.join(scope.workspaceRoot, '.claude', 'agents') : undefined;
+  if (source === 'user') return userAgentsDir(scope.configDir);
+  return scope.workspaceRoot ? projectAgentsDir(scope.workspaceRoot) : undefined;
 }
 
 function readJsonFile(p: string, maxBytes = 4 * 1024 * 1024): Json {
@@ -555,8 +556,8 @@ function readJsonFile(p: string, maxBytes = 4 * 1024 * 1024): Json {
 
 /** Plugin keys ("<plugin>@<marketplace>") enabled in Claude Code's settings; later files win. */
 export function enabledPlugins(scope: DefinitionScope): string[] {
-  const files = [path.join(scope.configDir, 'settings.json')];
-  if (scope.workspaceRoot) files.push(path.join(scope.workspaceRoot, '.claude', 'settings.json'), path.join(scope.workspaceRoot, '.claude', 'settings.local.json'));
+  const files = [userSettingsPath(scope.configDir)];
+  if (scope.workspaceRoot) files.push(projectSettingsPath(scope.workspaceRoot), localSettingsPath(scope.workspaceRoot));
   const state = new Map<string, boolean>();
   for (const f of files) {
     const ep = readJsonFile(f, 1024 * 1024)?.enabledPlugins;

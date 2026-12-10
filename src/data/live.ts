@@ -5,9 +5,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-
-const SESSION_FILE_RE = /^\d{1,10}\.json$/;
-const SESSION_ID_RE = /^[0-9a-f-]{36}$/;
+import { LIVE_SESSION_FILE_RE, SESSION_ID_RE, liveSessionsDir } from '../../bridge/claude-layout.mjs';
 /** A session file whose pid belongs to another user counts as live only if written this recently. */
 const FOREIGN_FRESH_MS = 24 * 3600e3;
 
@@ -61,7 +59,7 @@ export function liveSessions(configDir: string, opts: LiveOptions | ((pid: numbe
   const now = o.now ?? Date.now();
   const bootAt = o.bootAt ?? Date.now() - os.uptime() * 1000;
   const out = new Map<string, LiveSession>();
-  const dir = path.join(configDir, 'sessions');
+  const dir = liveSessionsDir(configDir);
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -69,7 +67,7 @@ export function liveSessions(configDir: string, opts: LiveOptions | ((pid: numbe
     return out;
   }
   for (const name of names) {
-    if (!SESSION_FILE_RE.test(name)) continue;
+    if (!LIVE_SESSION_FILE_RE.test(name)) continue;
     try {
       const st = fs.lstatSync(path.join(dir, name));
       if (!st.isFile() || st.size > 64 * 1024) continue;

@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
+import { RunNotifier, type RunNotice } from '../data/notify';
 import { fmtCostShort, fmtDuration } from '../shared/format';
 import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
@@ -76,16 +77,16 @@ export function activate(ctx: vscode.ExtensionContext) {
   ];
 
   // ---------------------------------------------------------------- live updates
-  const lastStatus = new Map<string, RunStatus>();
-  let initialized = false;
+  // Once per real transition: the first snapshot only primes it, and a run that keeps going quiet
+  // and waking up is reported stalled at most once per cooldown (see RunNotifier).
+  const transitions = new RunNotifier();
   const onChange = () => {
     refreshTrees();
     const snap = store.getSnapshot();
     updateStatusBar(snap);
     updateBadges(snap);
-    if (cfg().get<boolean>('notifications', true) && initialized) notifyTransitions(snap.runs);
-    for (const r of snap.runs) lastStatus.set(r.runId, r.status);
-    initialized = true;
+    const notices = transitions.update(snap.runs);
+    if (cfg().get<boolean>('notifications', true)) notifyTransitions(notices);
   };
   store.on('change', onChange);
   // Request states and the bridge's health (settings files changed, install, update).
@@ -157,19 +158,17 @@ export function activate(ctx: vscode.ExtensionContext) {
     agentsView.badge = a ? { value: a, tooltip: `${plural(a, 'running agent')}` } : undefined;
   }
 
-  function notifyTransitions(runs: RunView[]) {
-    for (const r of runs) {
-      const prev = lastStatus.get(r.runId);
-      if (!prev || prev === r.status) continue;
+  function notifyTransitions(notices: RunNotice[]) {
+    for (const { run: r, kind } of notices) {
       const cost = showCost() ? fmtCostShort(r.totals.cost) : '';
       const took = (r.startedAt && r.endedAt ? ` in ${fmtDuration(r.endedAt - r.startedAt)}` : '') + (cost ? ` (${cost})` : '');
       const open = 'Open';
       const show = (p: Thenable<string | undefined>) =>
         p.then((c) => c === open && showPanel({ section: 'runs', runId: r.runId }));
-      if (r.status === 'completed') show(vscode.window.showInformationMessage(`Workflow "${r.name}" completed${took}.`, open));
-      else if (r.status === 'failed') show(vscode.window.showErrorMessage(`Workflow "${r.name}" failed${r.error ? `: ${r.error.split('\n')[0]}` : ''}.`, open));
-      else if (r.status === 'stopped' && prev === 'running') show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
-      else if (r.status === 'stalled') show(vscode.window.showWarningMessage(`Workflow "${r.name}" has had no activity for ${cfg().get<number>('stallMinutes', 10)}+ minutes.`, open));
+      if (kind === 'completed') show(vscode.window.showInformationMessage(`Workflow "${r.name}" completed${took}.`, open));
+      else if (kind === 'failed') show(vscode.window.showErrorMessage(`Workflow "${r.name}" failed${r.error ? `: ${r.error.split('\n')[0]}` : ''}.`, open));
+      else if (kind === 'stopped') show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
+      else if (kind === 'stalled') show(vscode.window.showWarningMessage(`Workflow "${r.name}" has had no activity for ${cfg().get<number>('stallMinutes', 10)}+ minutes.`, open));
     }
   }
 
@@ -285,9 +284,11 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('workflowLens')) {
-        // setOptions emits 'change' (onChange and the dashboard) when the views changed;
-        // otherwise (showCost, notifications, …) the trees still re-render here.
-        if (!store.setOptions(storeOpts())) onChange();
+        // Only settings the store reads go to it, and it re-reads only what it must; it emits
+        // 'change' (onChange and the dashboard) when the views changed. Others (showCost,
+        // notifications, bridge, …) only re-render here.
+        const forStore = WorkflowStore.SETTINGS.some((k) => e.affectsConfiguration(`workflowLens.${k}`));
+        if (!forStore || !store.setOptions(storeOpts())) onChange();
         if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) defs.reconfigure();
         else defs.scan();
         defsTree.refresh();

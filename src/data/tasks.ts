@@ -15,12 +15,12 @@
 //   notifications: queue-operation enqueue {content}, attachment queued_command {prompt,
 //     commandMode:"task-notification"}, and user messages whose text is the notification.
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import type { BackgroundTaskView, TaskKind, TaskStatus } from '../shared/protocol';
+import { AGENT_ID_RE, RUN_ID_RE, TASK_ID_RE, isTaskOutputPath } from '../../bridge/claude-layout.mjs';
+
+export { TASK_ID_RE };
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-export const TASK_ID_RE = /^[a-z0-9]{6,20}$/;
 const MAX_COMMAND = 4000;
 const MAX_TEXT = 1000;
 /** Bash / Monitor tool calls waiting for their result (only a background launch is kept). */
@@ -186,6 +186,8 @@ export interface WorkflowTaskState {
   status?: string;
   summary?: string;
   at?: number;
+  /** When the Workflow call's launch result was recorded (every launch, resumes included, gets its own task id). */
+  launchedAt?: number;
   stopRequested?: boolean;
 }
 
@@ -238,10 +240,13 @@ export class BackgroundTaskTracker {
     return false;
   }
 
-  /** Workflow task id of a run, when the launch was seen. */
+  /** Workflow task id of a run (its latest launch), when a launch was seen. */
   workflowTaskOf(runId: string): string | undefined {
-    for (const w of this.workflowTasks.values()) if (w.runId === runId) return w.taskId;
-    return undefined;
+    let best: WorkflowTaskState | undefined;
+    for (const w of this.workflowTasks.values()) {
+      if (w.runId === runId && (!best || (w.launchedAt ?? 0) >= (best.launchedAt ?? 0))) best = w;
+    }
+    return best?.taskId;
   }
 
   /** Remembers Bash / Monitor / TaskStop calls until their results arrive (nothing visible changes yet). */
@@ -341,13 +346,14 @@ export class BackgroundTaskTracker {
     // Workflow launch
     if (tur.taskType === 'local_workflow' && typeof tur.taskId === 'string' && TASK_ID_RE.test(tur.taskId)) {
       const w = this.workflow(tur.taskId);
-      if (typeof tur.runId === 'string') w.runId = tur.runId.slice(0, 80);
+      if (typeof tur.runId === 'string' && RUN_ID_RE.test(tur.runId)) w.runId = tur.runId;
       w.toolUseId ??= toolUseId;
       w.at ??= at;
+      w.launchedAt ??= at;
       return true;
     }
     // Agent tool
-    if (typeof tur.agentId === 'string' && /^[a-z0-9]{6,40}$/.test(tur.agentId)) {
+    if (typeof tur.agentId === 'string' && AGENT_ID_RE.test(tur.agentId)) {
       const async = tur.isAsync === true;
       const prev = this.agentLaunches.get(tur.agentId);
       this.agentLaunches.set(tur.agentId, {
@@ -446,7 +452,10 @@ export class BackgroundTaskTracker {
           w.at = at;
         }
         w.toolUseId ??= n.toolUseId;
-        if (!w.runId) w.runId = n.summary?.match(/\(run (wf_[a-z0-9-]+)\)/)?.[1];
+        if (!w.runId) {
+          const id = n.summary?.match(/\(run (wf_[a-z0-9-]+)\)/)?.[1];
+          if (id && RUN_ID_RE.test(id)) w.runId = id;
+        }
         continue;
       }
       const t = this.task(id, owner, kindOfSummary(n.summary) ?? 'other');
@@ -567,11 +576,7 @@ export function taskView(t: TaskRecord, ctx: { sessionId: string; project: strin
  * an agent's output file is a symlink to its transcript). Returns the path, or undefined.
  */
 export function checkTaskOutputPath(p: unknown, sessionId: string, taskId: string): string | undefined {
-  if (typeof p !== 'string' || !p || p.length > 4096 || p.includes('\0')) return undefined;
-  if (!TASK_ID_RE.test(taskId) || !path.isAbsolute(p) || path.normalize(p) !== p) return undefined;
-  if (path.basename(p) !== `${taskId}.output`) return undefined;
-  const dir = path.dirname(p);
-  if (path.basename(dir) !== 'tasks' || path.basename(path.dirname(dir)) !== sessionId) return undefined;
+  if (!isTaskOutputPath(p, sessionId, taskId)) return undefined;
   try {
     const st = fs.lstatSync(p);
     return st.isFile() && !st.isSymbolicLink() ? p : undefined;
