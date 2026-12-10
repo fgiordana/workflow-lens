@@ -17,6 +17,8 @@ import {
   toolDetail,
   type PendingTool,
 } from '../src/data/liveSessions';
+import { claimFile, claimOnce, pruneClaims } from '../src/data/claims';
+import { liveSessions, sameStart } from '../src/data/live';
 import { projectSlug } from '../src/data/store';
 import { compareSessions, contextWindowOf, noLinks, parseSessionAction, resumeCommand, waitKindOf, waitText, type LiveSessionView } from '../src/shared/sessions';
 
@@ -139,7 +141,7 @@ test('detectWaiting: status "waiting" is authoritative; the pending call says fo
   assert.equal(w.kind, 'permission');
   assert.equal(w.detail, 'Build');
   assert.equal(w.since, 520);
-  assert.equal(w.episode, 'tool:b1');
+  assert.equal(w.episode, 'tool:b1@520');
   assert.equal(w.inferred, undefined);
   assert.equal(detectWaiting({ status: 'waiting', statusUpdatedAt: 520 }, [pend('ExitPlanMode', 400)], 1000)!.kind, 'plan');
 });
@@ -147,7 +149,7 @@ test('detectWaiting: status "waiting" is authoritative; the pending call says fo
 test('detectWaiting: idle with a call made before the status was written is an inferred wait; idle alone is not', () => {
   assert.equal(detectWaiting({ status: 'idle', statusUpdatedAt: 900 }, [], 1000), undefined);
   const w = detectWaiting({ status: 'idle', statusUpdatedAt: 900 }, [pend('AskUserQuestion', 880, 'q1', 'Which one?')], 1000)!;
-  assert.deepEqual(w, { kind: 'question', tool: 'AskUserQuestion', detail: 'Which one?', since: 880, episode: 'tool:q1', inferred: true });
+  assert.deepEqual(w, { kind: 'question', tool: 'AskUserQuestion', detail: 'Which one?', since: 880, episode: 'tool:q1@900', inferred: true });
   // The status predates the call by more than the slack: it says nothing about it.
   assert.equal(detectWaiting({ status: 'idle', statusUpdatedAt: 1000 }, [pend('Bash', 5000)], 6000), undefined);
 });
@@ -201,7 +203,7 @@ test('SessionsMonitor: an open session, its transcript facts, and a wait that st
   );
   e.writeStatus('idle', t0 + 1500);
   let alive = true;
-  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => alive } });
+  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => alive, bootAt: 0 } });
   assert.equal(m.poll(), true);
   let [v] = m.liveViews();
   assert.equal(v.sessionId, SID);
@@ -246,10 +248,10 @@ test('SessionsMonitor: an open session, its transcript facts, and a wait that st
 test('SessionsMonitor: a dead pid is not open; a session file that is being rewritten keeps the last state', () => {
   const e = setup();
   e.writeStatus('busy', Date.now());
-  const dead = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => false } });
+  const dead = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => false, bootAt: 0 } });
   dead.poll();
   assert.deepEqual(dead.liveViews(), []);
-  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => true } });
+  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => true, bootAt: 0 } });
   m.poll();
   assert.equal(m.liveViews()[0].state, 'busy');
   assert.equal(m.liveViews()[0].title, 'derived-name', 'no transcript yet: the name from the session file');
@@ -281,7 +283,7 @@ test('SessionsMonitor.closedViews lists only recent transcripts that no process 
   fs.utimesSync(path.join(e.projectDir, `${SID2}.jsonl`), old, old);
   fs.writeFileSync(e.transcript, line({ type: 'ai-title', aiTitle: 'Recent' }));
   fs.writeFileSync(path.join(e.projectDir, 'notes.jsonl'), '{}\n');
-  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => false } });
+  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => false, bootAt: 0 } });
   m.poll();
   const { views } = m.closedViews(7);
   assert.deepEqual(
@@ -408,4 +410,149 @@ test('compareSessions: waiting first, then busy, then the rest; recent first', (
     sorted.map((x) => x.sessionId),
     ['wait-new', 'wait-old', 'busy', 'idle-new', 'idle-old'],
   );
+});
+
+// ---------------------------------------------------------------- review fixes
+
+test('detectWaiting: each prompt inside one long call is its own episode, about the oldest pending call', () => {
+  // A foreground Agent call stays pending while the agent asks for several permissions.
+  const pending = [pend('Agent', 100, 'a1', 'Review'), pend('Bash', 300, 'b1', 'Build')];
+  const first = detectWaiting({ status: 'waiting', statusUpdatedAt: 400 }, pending, 1000)!;
+  assert.equal(first.tool, 'Agent');
+  assert.equal(first.detail, 'Review');
+  assert.equal(first.episode, 'tool:a1@400');
+  const second = detectWaiting({ status: 'waiting', statusUpdatedAt: 900 }, pending, 1000)!;
+  assert.equal(second.episode, 'tool:a1@900');
+  assert.notEqual(first.episode, second.episode);
+  // Inferred from idle: the latest call dates the status check; the oldest is reported.
+  const idle = detectWaiting({ status: 'idle', statusUpdatedAt: 310 }, pending, 1000)!;
+  assert.equal(idle.tool, 'Agent');
+  assert.equal(idle.episode, 'tool:a1@310');
+  // Without a status: the oldest question or plan.
+  assert.equal(detectWaiting({}, [pend('Bash', 50), pend('AskUserQuestion', 60, 'q1'), pend('ExitPlanMode', 70, 'p1')], 1000)!.episode, 'tool:q1@60');
+});
+
+test('detectWaiting: a wait the file does not date keeps one start (first seen, else the file time)', () => {
+  const a = detectWaiting({ status: 'waiting' }, [], 5000, 4000)!;
+  const b = detectWaiting({ status: 'waiting' }, [], 9000, 4000)!;
+  assert.equal(a.since, 4000);
+  assert.equal(a.episode, b.episode);
+  assert.equal(detectWaiting({ status: 'waiting', updatedAt: 3000 }, [], 9000)!.since, 3000);
+  // A pending call without a time: first seen.
+  assert.equal(detectWaiting({ status: 'waiting' }, [pend('Bash', 0, 'b0')], 9000, 4000)!.episode, 'tool:b0@4000');
+});
+
+test('SessionsMonitor: an undated wait has the same start and episode on every poll', () => {
+  const e = setup();
+  fs.writeFileSync(e.sessionFile, JSON.stringify({ pid: 4242, sessionId: SID, cwd: e.work, status: 'waiting' }));
+  let t = 1_000_000;
+  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, live: { probe: () => true, bootAt: 0 }, now: () => t });
+  m.poll();
+  const first = m.liveViews()[0].waiting!;
+  t += 3000;
+  m.poll();
+  const second = m.liveViews()[0].waiting!;
+  assert.equal(first.since, 1_000_000);
+  assert.equal(second.since, first.since);
+  assert.equal(second.episode, first.episode);
+  // The status changes and comes back: a new wait.
+  fs.writeFileSync(e.sessionFile, JSON.stringify({ pid: 4242, sessionId: SID, cwd: e.work, status: 'busy' }));
+  t += 3000;
+  m.poll();
+  fs.writeFileSync(e.sessionFile, JSON.stringify({ pid: 4242, sessionId: SID, cwd: e.work, status: 'waiting' }));
+  t += 3000;
+  m.poll();
+  assert.equal(m.liveViews()[0].waiting!.since, t);
+});
+
+test('SessionsMonitor: a first tail read is charged for the bytes it read, not the file size', () => {
+  const e = setup();
+  const pad = 'p'.repeat(1000);
+  const ids = ['11111111-0000-4000-8000-000000000001', '11111111-0000-4000-8000-000000000002', '11111111-0000-4000-8000-000000000003'];
+  ids.forEach((id, i) => {
+    const pid = 5000 + i;
+    fs.writeFileSync(path.join(e.configDir, 'sessions', `${pid}.json`), JSON.stringify({ pid, sessionId: id, cwd: e.work, status: 'idle' }));
+    const body = Array.from({ length: 3000 }, () => line({ type: 'user', timestamp: iso(1000), pad })).join('');
+    fs.writeFileSync(path.join(e.projectDir, `${id}.jsonl`), body + line({ type: 'ai-title', aiTitle: `Title ${i}` }));
+  });
+  // 3 MB each, 256 KB read from each: one 1 MB budget covers all three.
+  const m = new SessionsMonitor({ configDir: e.configDir, projectsDir: e.projectsDir, tailBytes: 256 * 1024, live: { probe: () => true, bootAt: 0 } });
+  m.poll(1024 * 1024);
+  assert.deepEqual(
+    m
+      .liveViews()
+      .map((v) => v.title)
+      .sort(),
+    ['Title 0', 'Title 1', 'Title 2'],
+  );
+});
+
+test('text from transcripts and session files loses bidirectional formatting characters', () => {
+  assert.equal(parseSessionFile({ pid: 12, sessionId: SID, name: 'abc‮def⁦x⁩' })?.name, 'abcdefx');
+  assert.equal(parseSessionFile({ pid: 12, sessionId: SID, cwd: '/work/‮ppa' })?.cwd, undefined);
+  assert.equal(noLinks('a‮b⁧c‏d'), 'abcd');
+  const s = new TranscriptState();
+  s.ingest({ type: 'ai-title', aiTitle: 'Fix ‮gol.exe' });
+  assert.equal(s.title, 'Fix gol.exe');
+});
+
+test('liveSessions: a pid of ours does not keep a file from before the boot, or one whose process started at another time', () => {
+  const root = tmp();
+  const dir = path.join(root, 'sessions');
+  fs.mkdirSync(dir);
+  const now = Date.now();
+  const bootAt = now - 3600e3;
+  const ids = ['bbbbbbbb-0000-4000-8000-00000000000a', 'bbbbbbbb-0000-4000-8000-00000000000b', 'bbbbbbbb-0000-4000-8000-00000000000c', 'bbbbbbbb-0000-4000-8000-00000000000d', 'bbbbbbbb-0000-4000-8000-00000000000e'];
+  const put = (pid: number, sessionId: string, extra: object, mtime: number) => {
+    const f = path.join(dir, `${pid}.json`);
+    fs.writeFileSync(f, JSON.stringify({ pid, sessionId, ...extra }));
+    fs.utimesSync(f, new Date(mtime), new Date(mtime));
+  };
+  put(201, ids[0], { startedAt: now - 600e3 }, now - 60e3); // a session of this boot
+  put(202, ids[1], { startedAt: now - 2 * 86400e3, updatedAt: now - 2 * 86400e3 }, now - 2 * 86400e3); // crash, reboot, pid reused
+  put(203, ids[2], { startedAt: now - 600e3, procStart: 'Thu Dec 10 09:00:00 2026' }, now - 60e3); // same process
+  put(204, ids[3], { startedAt: now - 600e3, procStart: 'Thu Dec 10 09:00:00 2026' }, now - 60e3); // reused by a later process
+  put(205, ids[4], { startedAt: now - 600e3, procStart: 'Thu Dec 10 09:00:00 2026' }, now - 60e3); // start unknown
+  const starts: Record<number, string | undefined> = { 203: 'Thu Dec 10 09:00:00 2026', 204: 'Thu Dec 10 09:47:13 2026', 205: undefined };
+  const asked: number[] = [];
+  const procStart = (pid: number) => {
+    asked.push(pid);
+    return starts[pid];
+  };
+  const live = liveSessions(root, { probe: () => 'alive', now, bootAt, procStart });
+  assert.deepEqual([...live.keys()].sort(), [ids[0], ids[2], ids[4]]);
+  assert.deepEqual(asked.sort(), [203, 204, 205], 'only files that record a start time ask for one');
+});
+
+test('sameStart: same start, also across time zones; unparsable values prove nothing', () => {
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Mon Dec 7 19:39:23 2026'), true);
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Mon Dec  7 19:39:24 2026'), true);
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Mon Dec  7 11:39:23 2026'), true, 'UTC against local time');
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Mon Dec  7 14:09:23 2026'), true, 'a half-hour zone');
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Mon Dec  7 19:44:23 2026'), false);
+  assert.equal(sameStart('Mon Dec  7 19:39:23 2026', 'Tue Dec  8 08:01:50 2026'), false);
+  assert.equal(sameStart('lun. 7 déc. 19:39:23 2026', 'Mon Dec  7 08:01:50 2026'), true);
+});
+
+test('claimOnce: the first claim of a key wins, in any window; old claims are pruned', () => {
+  const dir = path.join(tmp(), 'storage', 'claims');
+  const now = Date.now();
+  assert.equal(claimOnce(dir, `${SID}|tool:b1@520`, now), true);
+  assert.equal(claimOnce(dir, `${SID}|tool:b1@520`, now), false);
+  assert.equal(claimOnce(dir, `${SID}|tool:b1@900`, now), true);
+  // Expired claims go; other files and links are left alone.
+  const old = claimFile(dir, 'old');
+  fs.writeFileSync(old, '');
+  const past = new Date(now - 2 * 86400e3);
+  fs.utimesSync(old, past, past);
+  fs.writeFileSync(path.join(dir, 'notes.txt'), '');
+  fs.utimesSync(path.join(dir, 'notes.txt'), past, past);
+  pruneClaims(dir, now, true);
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(fs.existsSync(path.join(dir, 'notes.txt')), true);
+  assert.equal(fs.existsSync(claimFile(dir, `${SID}|tool:b1@520`)), true);
+  // A folder that cannot be created: notify anyway.
+  const file = path.join(tmp(), 'a-file');
+  fs.writeFileSync(file, '');
+  assert.equal(claimOnce(path.join(file, 'claims'), 'k', now), true);
 });

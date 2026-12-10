@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { test } from 'node:test';
 import { SpendIndex, ingestSpendEntry, type SpendFile } from '../src/data/spend';
 import { toUsageRecord } from '../src/data/cost';
+import { AgentAccumulator } from '../src/data/agent';
 import { DEFAULT_PRICES, buildPriceTable, messageCost, normalizeModelId } from '../src/shared/pricing';
 import {
   addDays,
@@ -12,6 +13,7 @@ import {
   bucketKey,
   bucketUsd,
   budgetNoticeKey,
+  currentBudgetNotices,
   emptyBucket,
   inPeriod,
   localDay,
@@ -339,4 +341,90 @@ test('SpendIndex.compaction reports the latest compaction and whether the whole 
 
 test('emptyBucket is all zeros', () => {
   assert.deepEqual(emptyBucket(), { input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, thinking: 0, webSearches: 0 });
+});
+
+// ---------------------------------------------------------------- review fixes
+
+/** A fork agent's first records: the fork reference, then the parent's last response copied (parentUuid null). */
+const forkStart = (copy: ReturnType<typeof reply>) => [
+  { type: 'fork-context-ref', agentId: 'fork0001', parentSessionId: SID, parentLastUuid: 'u1', contextLength: 10 },
+  { ...copy, parentUuid: null, isSidechain: true },
+];
+
+test('ingestSpendEntry: a fork agent does not count the parent response it starts with', () => {
+  const copy = reply(NOW, 'm2', 'claude-opus-5-5', usage(500_000, 0));
+  const f = fileOf('agent');
+  for (const e of forkStart(copy)) ingestSpendEntry(f, e, NOW);
+  ingestSpendEntry(f, { ...copy, parentUuid: null }, NOW); // the same message again
+  assert.equal(fileUsd(f), 0);
+  ingestSpendEntry(f, { type: 'user', timestamp: new Date(NOW).toISOString(), message: { role: 'user', content: 'directive' } }, NOW);
+  ingestSpendEntry(f, { ...reply(NOW, 'f1', 'claude-opus-5-5', usage(250_000, 0)), parentUuid: 'x' }, NOW);
+  close(fileUsd(f), 1);
+  // Without a fork reference, a first response with parentUuid null is the agent's own.
+  const plain = fileOf('agent');
+  ingestSpendEntry(plain, { ...copy, parentUuid: null }, NOW);
+  close(fileUsd(plain), 2);
+  // The copy must come first: a later parentUuid-null response counts.
+  const late = fileOf('agent');
+  ingestSpendEntry(late, forkStart(copy)[0], NOW);
+  ingestSpendEntry(late, { ...reply(NOW, 'f1', 'claude-opus-5-5', usage(250_000, 0)), parentUuid: 'x' }, NOW);
+  ingestSpendEntry(late, { ...reply(NOW, 'f2', 'claude-opus-5-5', usage(250_000, 0)), parentUuid: null }, NOW);
+  close(fileUsd(late), 2);
+});
+
+test('SpendIndex: a fork agent counts only its own responses', () => {
+  const t = tree();
+  const parent = reply(NOW, 'm2', 'claude-opus-5-5', usage(500_000, 0));
+  fs.writeFileSync(path.join(t.agents, 'agent-fork0001.jsonl'), [...forkStart(parent), reply(NOW, 'f1', 'claude-opus-5-5', usage(250_000, 0), { isSidechain: true })].map(line).join(''));
+  fs.writeFileSync(path.join(t.agents, 'agent-fork0001.meta.json'), JSON.stringify({ agentType: 'fork', isFork: true }));
+  const idx = new SpendIndex({ projectsDir: t.projectsDir, now: () => NOW });
+  idx.step({ left: 1e9 }, 0);
+  close(idx.view(7).total.usd, 4 + 2 + 1 + 0.5 + 3 + 1);
+  close(idx.itemTotals().get(`agent:${SID}/fork0001`)!.usd, 1);
+});
+
+test('AgentAccumulator: a fork agent does not count the parent response it starts with', () => {
+  const parent = reply(NOW, 'm2', 'claude-opus-5-5', usage(500_000, 0));
+  const own = reply(NOW + 1000, 'f1', 'claude-opus-5-5', usage(250_000, 7));
+  const fork = new AgentAccumulator();
+  for (const e of [...forkStart(parent), { type: 'user', timestamp: new Date(NOW).toISOString(), message: { role: 'user', content: 'directive' } }, own]) fork.ingest(e);
+  const ref = new AgentAccumulator();
+  ref.ingest(own);
+  assert.deepEqual(fork.tokens, ref.tokens);
+  // Not a fork: a first response with parentUuid null counts.
+  const plain = new AgentAccumulator();
+  plain.ingest({ ...parent, parentUuid: null });
+  assert.equal(plain.tokens.input, 500_000);
+});
+
+test('SpendIndex.view: a last slice that reads bytes without usage still ends the loading', () => {
+  const root = tmp();
+  const dir = path.join(root, 'projects', '-work-my-app');
+  fs.mkdirSync(dir, { recursive: true });
+  const first = line(reply(NOW, 'm1', 'claude-opus-5-5', usage(1000, 0)));
+  fs.writeFileSync(path.join(dir, `${SID}.jsonl`), first + line({ type: 'user', timestamp: new Date(NOW).toISOString(), message: { role: 'user', content: 'x'.repeat(5000) } }));
+  const idx = new SpendIndex({ projectsDir: path.join(root, 'projects'), now: () => NOW });
+  assert.equal(idx.step({ left: Buffer.byteLength(first) + 10 }, 0), true);
+  const during = idx.view(7);
+  assert.equal(during.loading, true);
+  assert.ok(during.readBytes < during.totalBytes);
+  assert.equal(idx.step({ left: 1e9 }, 0), false, 'no figure changed');
+  const after = idx.view(7);
+  assert.equal(after.loading, false);
+  assert.equal(after.readBytes, after.totalBytes);
+});
+
+test('currentBudgetNotices keeps only the notices of the current periods', () => {
+  const keys = [
+    budgetNoticeKey('daily', `${periodKey('daily', TODAY)}@5`, 0.8),
+    budgetNoticeKey('daily', `${periodKey('daily', '2026-12-09')}@5`, 1),
+    budgetNoticeKey('weekly', `${periodKey('weekly', TODAY)}@100`, 1),
+    budgetNoticeKey('weekly', `${periodKey('weekly', '2026-11-30')}@100`, 1),
+    budgetNoticeKey('monthly', `${periodKey('monthly', TODAY)}@300`, 0.8),
+    budgetNoticeKey('monthly', `${periodKey('monthly', '2026-11-30')}@300`, 0.8),
+    'item:run:wf_x:5',
+    42,
+  ];
+  assert.deepEqual(currentBudgetNotices(keys, TODAY), [keys[0], keys[2], keys[4]]);
+  assert.deepEqual(currentBudgetNotices('nope', TODAY), []);
 });

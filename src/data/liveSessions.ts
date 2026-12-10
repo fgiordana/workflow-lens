@@ -38,11 +38,11 @@ export interface SessionFileInfo {
 const str = (v: unknown, max: number): string | undefined => (typeof v === 'string' && v.length ? v.slice(0, max) : undefined);
 const time = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 4e15 ? v : undefined);
 /** An absolute folder path without control characters (from a session file or a transcript). */
-const isFolderPath = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v) && v.length < 4096 && !/[\u0000-\u001f\u007f\u2028\u2029]/.test(v);
-/** Text that is shown as-is: no control characters, one line, bounded. */
+const isFolderPath = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v) && v.length < 4096 && !/[\u0000-\u001f\u007f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(v);
+/** Text that is shown as-is: no control or bidirectional formatting characters, one line, bounded. */
 const clean = (s: unknown, max: number): string | undefined => {
   if (typeof s !== 'string') return undefined;
-  const t = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+  const t = s.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
   return t ? (t.length > max ? `${t.slice(0, max - 1)}…` : t) : undefined;
 };
 
@@ -228,33 +228,46 @@ const WAITISH = /wait|input|permission|approv|ask|prompt/i;
  * Whether an open session is blocked on the user, combining the status Claude Code reports with
  * the transcript's unanswered tool calls (conservative: an idle session with nothing pending, or a
  * busy one running a long tool, is not waiting):
- *  - status "waiting" (or another wait-like value): waiting, for the latest pending call if any;
- *  - status "idle", written at or after a pending call this process made: waiting for that call
- *    (a host that reports idle while it shows a prompt);
+ *  - status "waiting" (or another wait-like value): waiting, for the oldest pending call if any;
+ *  - status "idle", written at or after the latest pending call this process made: waiting for the
+ *    oldest one (a host that reports idle while it shows a prompt);
  *  - no status at all: only for AskUserQuestion / ExitPlanMode, which always wait for the user;
  *  - "busy", "shell" or any other value: not waiting.
- * Calls older than the process (left behind by a crash before a resume) never count.
+ * Calls older than the process (left behind by a crash before a resume) never count. When several
+ * calls are pending (parallel calls, or a foreground agent's), the user is asked about them in
+ * order, so the oldest is the one on screen. One call can wait several times (each prompt inside a
+ * foreground Agent call): the status time is part of the episode, so each prompt is its own.
+ * `seenAt` (when the caller first saw this wait-like status) dates a wait the file does not date.
  */
-export function detectWaiting(file: Pick<SessionFileInfo, 'status' | 'statusUpdatedAt' | 'startedAt'>, pending: PendingTool[], now: number): WaitInfo | undefined {
+export function detectWaiting(
+  file: Pick<SessionFileInfo, 'status' | 'statusUpdatedAt' | 'startedAt' | 'updatedAt'>,
+  pending: PendingTool[],
+  now: number,
+  seenAt?: number,
+): WaitInfo | undefined {
   const st = file.status;
   if (st === 'busy' || st === 'shell') return undefined;
-  const own = pending.filter((p) => !file.startedAt || !p.at || p.at >= file.startedAt - 1000);
-  const tool = own[own.length - 1];
-  const info = (since: number, inferred: boolean): WaitInfo => ({
+  const own = pending.filter((p) => !file.startedAt || !p.at || p.at >= file.startedAt - 1000).sort((a, b) => a.at - b.at);
+  const info = (tool: PendingTool | undefined, since: number, inferred: boolean): WaitInfo => ({
     kind: waitKindOf(tool?.name),
     tool: tool?.name,
     detail: tool?.detail,
     since,
-    episode: tool ? `tool:${tool.id}` : `status:${file.statusUpdatedAt ?? since}`,
+    episode: tool ? `tool:${tool.id}@${file.statusUpdatedAt ?? since}` : `status:${file.statusUpdatedAt ?? since}`,
     ...(inferred ? { inferred: true } : {}),
   });
-  if (st === 'waiting' || (st !== undefined && st !== 'idle' && WAITISH.test(st))) return info(file.statusUpdatedAt ?? tool?.at ?? now, false);
-  if (!tool) return undefined;
-  if (st === 'idle') {
-    if (file.statusUpdatedAt !== undefined && file.statusUpdatedAt + 2000 < tool.at) return undefined; // the status says nothing about this call
-    return info(tool.at || file.statusUpdatedAt || now, true);
+  const oldest = own[0];
+  if (st === 'waiting' || (st !== undefined && st !== 'idle' && WAITISH.test(st))) {
+    return info(oldest, file.statusUpdatedAt ?? seenAt ?? (oldest?.at || undefined) ?? file.updatedAt ?? now, false);
   }
-  if (st === undefined && USER_TOOLS.has(tool.name)) return info(tool.at || now, true);
+  const latest = own[own.length - 1];
+  if (!oldest || !latest) return undefined;
+  if (st === 'idle') {
+    if (file.statusUpdatedAt !== undefined && file.statusUpdatedAt + 2000 < latest.at) return undefined; // the status says nothing about this call
+    return info(oldest, oldest.at || file.statusUpdatedAt || seenAt || now, true);
+  }
+  const ask = st === undefined ? own.find((p) => USER_TOOLS.has(p.name)) : undefined;
+  if (ask) return info(ask, ask.at || seenAt || now, true);
   return undefined;
 }
 
@@ -286,6 +299,8 @@ interface LiveEntry {
   searchedAt: number;
   tail?: JsonlTail;
   state: TranscriptState;
+  /** When the monitor first saw the current status value (dates a wait the file does not date). */
+  statusSeenAt: number;
 }
 
 interface ClosedEntry {
@@ -375,10 +390,11 @@ export class SessionsMonitor {
       }
       seen.add(sessionId);
       if (!prev) {
-        this.live.set(sessionId, { file: info, searchedAt: 0, state: new TranscriptState() });
+        this.live.set(sessionId, { file: info, searchedAt: 0, state: new TranscriptState(), statusSeenAt: this.now() });
         changed = true;
       } else {
         if (JSON.stringify(prev.file) !== JSON.stringify(info)) changed = true;
+        if (prev.file.status !== info.status || prev.file.statusUpdatedAt !== info.statusUpdatedAt) prev.statusSeenAt = this.now();
         prev.file = info;
         prev.misses = 0;
       }
@@ -454,7 +470,8 @@ export class SessionsMonitor {
     const r = e.tail.readNew({ maxBytes: budget.left });
     const after = e.tail.position;
     if (after < before) e.state = new TranscriptState(); // replaced or truncated: start over
-    budget.left -= after >= before ? after - before : after;
+    // Charged for the bytes read: not for the start of the file a first (tail) read skipped.
+    budget.left -= after - (after >= before ? Math.max(before, e.tail.skippedBytes) : e.tail.skippedBytes);
     let changed = false;
     for (const x of r.entries) if (e.state.ingest(x)) changed = true;
     return changed;
@@ -479,7 +496,7 @@ export class SessionsMonitor {
     for (const e of this.live.values()) {
       const f = e.file;
       const s = e.state;
-      let waiting = detectWaiting(f, s.pendingTools(), now);
+      let waiting = detectWaiting(f, s.pendingTools(), now, e.statusSeenAt);
       // An inferred wait needs the whole transcript: the call's result may be in the unread part.
       if (waiting?.inferred && this.tailMore(e)) waiting = undefined;
       const state: SessionState = waiting ? 'waiting' : stateOf(f.status);

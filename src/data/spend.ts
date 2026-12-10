@@ -50,8 +50,8 @@ import { readSmallJson } from './session';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-/** Lines worth parsing: responses with usage, conversation titles, compactions. */
-export const SPEND_PREFILTER = ['"usage"', 'ai-title', 'compact_boundary'];
+/** Lines worth parsing: responses with usage, conversation titles, compactions, fork starts. */
+export const SPEND_PREFILTER = ['"usage"', 'ai-title', 'compact_boundary', 'fork-context-ref'];
 /** Ids remembered per file for replacing streamed records (repeats are adjacent). */
 const RECENT_IDS = 64;
 const DEFAULT_HORIZON_DAYS = 92;
@@ -96,8 +96,16 @@ interface FileState extends SpendFile {
   more: boolean;
   recent: Map<string, Recent>;
   anon: number;
+  forkCopy?: ForkCopy;
   metaRead: boolean;
 }
+
+/**
+ * A fork agent's transcript starts with a `fork-context-ref` record, then a copy of the parent's
+ * last assistant message (same message id and usage, `parentUuid: null`), which the parent's
+ * transcript already counts: true while that copy is expected, then its message id.
+ */
+export type ForkCopy = true | string;
 
 interface Found {
   project: string;
@@ -138,8 +146,12 @@ const addInto = (a: BucketTokens, b: BucketTokens, sign = 1) => {
 const isZero = (t: BucketTokens) => !t.input && !t.cacheRead && !t.cacheWrite5m && !t.cacheWrite1h && !t.output && !t.webSearches;
 
 /** Ingests one parsed transcript line into a file's buckets. Exported for tests. */
-export function ingestSpendEntry(f: SpendFile & { recent: Map<string, Recent>; anon: number }, e: Json, fallbackAt: number): boolean {
+export function ingestSpendEntry(f: SpendFile & { recent: Map<string, Recent>; anon: number; forkCopy?: ForkCopy }, e: Json, fallbackAt: number): boolean {
   if (!e || typeof e !== 'object') return false;
+  if (e.type === 'fork-context-ref') {
+    if (f.kind !== 'main') f.forkCopy = true;
+    return false;
+  }
   const ts = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : NaN;
   if (Number.isFinite(ts)) {
     if (f.firstAt === undefined || ts < f.firstAt) f.firstAt = ts;
@@ -147,7 +159,7 @@ export function ingestSpendEntry(f: SpendFile & { recent: Map<string, Recent>; a
   }
   if (e.type === 'ai-title') {
     if (f.kind === 'main' && typeof e.aiTitle === 'string' && e.aiTitle.trim()) {
-      f.title = e.aiTitle.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
+      f.title = e.aiTitle.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, 200);
       return true;
     }
     return false;
@@ -161,7 +173,17 @@ export function ingestSpendEntry(f: SpendFile & { recent: Map<string, Recent>; a
   if (e.type !== 'assistant' || !msg || typeof msg !== 'object' || !msg.usage || typeof msg.usage !== 'object') return false;
   // Main transcripts: the main conversation only (as the store counts it).
   if (f.kind === 'main' && e.isSidechain === true) return false;
-  if (!f.cwd && typeof e.cwd === 'string' && e.cwd.length < 4096 && !/[\u0000-\u001f\u007f]/.test(e.cwd)) f.cwd = e.cwd;
+  if (f.forkCopy !== undefined) {
+    const mid = typeof msg.id === 'string' && msg.id ? msg.id : undefined;
+    if (f.forkCopy === true) {
+      if (e.parentUuid === null && mid) {
+        f.forkCopy = mid;
+        return false;
+      }
+      f.forkCopy = undefined; // the first response is the agent's own
+    } else if (mid === f.forkCopy) return false;
+  }
+  if (!f.cwd && typeof e.cwd === 'string' && e.cwd.length < 4096 && !/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(e.cwd)) f.cwd = e.cwd;
   const model = typeof msg.model === 'string' && msg.model ? msg.model : undefined;
   const rec = toUsageRecord(model, msg.usage);
   const tokens: BucketTokens = {
@@ -393,7 +415,7 @@ export class SpendIndex {
     if (!meta || typeof meta !== 'object') return;
     if (meta.inWorkflowRun === true) f.inWorkflowRun = true;
     if (typeof meta.parentAgentId === 'string' && AGENT_ID_RE.test(meta.parentAgentId)) f.parentAgentId = meta.parentAgentId;
-    const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max) : '');
+    const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim().slice(0, max) : '');
     f.description = text(meta.description, 200) || text(meta.agentType, 120) || undefined;
   }
 
@@ -538,7 +560,8 @@ export class SpendIndex {
     const now = this.now();
     const today = localDay(now);
     const key = this.cacheKey(`${range}:${today}:${budgets.daily}:${budgets.weekly}:${budgets.monthly}:${budgets.perRun}`);
-    if (this.viewCache?.key === key) return { ...this.viewCache.view, now };
+    // The figures are cached; the progress is not (a slice can read bytes without changing a figure).
+    if (this.viewCache?.key === key) return { ...this.viewCache.view, ...this.progress(), loading: this.loading, now };
     const days = rangeDays(today, range);
     const from = days[0];
     const dayMap = new Map<string, SpendDay>(days.map((d) => [d, { day: d, usd: 0, main: 0, workflow: 0, agent: 0, unpricedTokens: 0 }]));

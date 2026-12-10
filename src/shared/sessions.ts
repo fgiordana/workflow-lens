@@ -22,7 +22,7 @@ export interface WaitInfo {
   detail?: string;
   /** When the wait started (epoch ms). */
   since: number;
-  /** Stable per wait episode: the pending tool call's id, else the status time. */
+  /** Stable per wait episode: the pending tool call's id and the status time (or the status time alone). */
   episode: string;
   /** Inferred from the transcript (the status file said idle), not reported by Claude Code. */
   inferred?: boolean;
@@ -169,6 +169,7 @@ export const resumeCommand = (sessionId: string) => `claude --resume ${sessionId
 
 /**
  * Text from transcripts for a VS Code notification: notifications turn `[label](target)` into links
- * (command: links included), so brackets are dropped, and control characters too.
+ * (command: links included), so brackets are dropped, and control and bidirectional formatting
+ * characters too.
  */
-export const noLinks = (s: string | undefined): string => (s ?? '').replace(/[[\]\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '');
+export const noLinks = (s: string | undefined): string => (s ?? '').replace(/[[\]\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');

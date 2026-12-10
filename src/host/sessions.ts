@@ -14,7 +14,8 @@ import type { HostToWebview, WebviewToHost } from '../shared/protocol';
 import { fmtCostShort, fmtDuration, fmtUsd } from '../shared/format';
 import type { PriceTable } from '../shared/pricing';
 import { STATE_LABEL, noLinks, parseSessionAction, resumeCommand, waitText, type LiveSessionView, type SessionsView } from '../shared/sessions';
-import { BUDGET_PERIODS, budgetNoticeKey, inPeriod, localDay, newThresholds, parseBudget, parseSpendRange, periodKey, periodLabel, type BudgetPeriod, type SpendRange } from '../shared/spend';
+import { BUDGET_PERIODS, budgetNoticeKey, currentBudgetNotices, inPeriod, localDay, newThresholds, parseBudget, parseSpendRange, periodKey, periodLabel, type BudgetPeriod, type SpendRange } from '../shared/spend';
+import { claimOnce } from '../data/claims';
 import { SessionsMonitor, checkResumeDir, checkTranscriptPath, findExecutable, isInsideDir } from '../data/liveSessions';
 import { SpendIndex } from '../data/spend';
 import { liveSessionsDir } from '../../bridge/claude-layout.mjs';
@@ -28,10 +29,15 @@ const SPEND_LOADING_MS = 50;
 const SPEND_BACKGROUND_MS = 60_000;
 /** About 15 ms of reading per slice (the prefiltered read runs at roughly 1 GB/s). */
 const SPEND_SLICE_BYTES = 16 * 1024 * 1024;
-const NOTIFIED_KEY = 'workflowLens.waitingNotified';
+/** Budget notices of the current periods; per-run notices are kept apart (many runs must not push them out). */
 const BUDGET_KEY = 'workflowLens.budgetNotices';
+const RUN_BUDGET_KEY = 'workflowLens.runBudgetNotices';
 /** Windows whose workspace does not contain the session wait this much longer, so its own window notifies first. */
 const OTHER_WINDOW_GRACE_MS = 5000;
+/** Unfocused windows wait longer than a poll, so a focused window (polling too) claims the notice first. */
+const UNFOCUSED_GRACE_MS = POLL_MS + 1000;
+/** A missing sessions folder is looked for again this often (to watch it once it exists). */
+const REWATCH_MS = 30_000;
 
 export interface SessionsHubOptions {
   configDir: () => string;
@@ -57,6 +63,7 @@ export class SessionsHub implements vscode.Disposable {
   private spendTimerMs = 0;
   private fsWatcher?: fs.FSWatcher;
   private watchedDir?: string;
+  private watchTriedAt = 0;
   private kickTimer?: NodeJS.Timeout;
   private lastSessionsJson = '';
   private lastSpendJson = '';
@@ -134,6 +141,7 @@ export class SessionsHub implements vscode.Disposable {
     const projectsDir = this.o.projectsDir();
     this.monitor.setOptions({ configDir, projectsDir });
     this.spend.setOptions({ projectsDir });
+    if (this.pollTimer) this.watchSessionsDir(); // a moved folder is watched anew
     this.syncPrices();
     this.lastSessionsJson = '';
     this.lastSpendJson = '';
@@ -180,12 +188,17 @@ export class SessionsHub implements vscode.Disposable {
     this.fsWatcher?.close();
     this.fsWatcher = undefined;
     this.watchedDir = dir;
+    this.watchTriedAt = Date.now();
     try {
       const w = fs.watch(dir, () => this.kick());
-      w.on('error', () => {});
+      // The folder was removed or the watch broke: drop it; the next poll watches again.
+      w.on('error', () => {
+        w.close();
+        if (this.fsWatcher === w) this.fsWatcher = undefined;
+      });
       this.fsWatcher = w;
     } catch {
-      /* no sessions folder yet: the poll still works */
+      /* no sessions folder yet: the poll still works, and looks for it again */
     }
   }
 
@@ -304,6 +317,10 @@ export class SessionsHub implements vscode.Disposable {
     } catch {
       /* a folder vanished mid-poll: the next poll recovers */
     }
+    if (this.pollTimer && !this.fsWatcher) {
+      const t = Date.now();
+      if (t - this.watchTriedAt >= REWATCH_MS || t < this.watchTriedAt) this.watchSessionsDir();
+    }
     // Durations in the tooltip and the waiting delay depend on the clock: always re-evaluate.
     this.publish();
   }
@@ -389,16 +406,19 @@ export class SessionsHub implements vscode.Disposable {
       const key = `${s.sessionId}|${w.episode}`;
       active.add(key);
       if (this.notified.has(key)) continue;
-      if (now - w.since < delay + (s.inWorkspace ? 0 : OTHER_WINDOW_GRACE_MS)) continue;
-      // Every window runs this: the first to record the episode in the shared global state notifies.
-      const shared = this.ctx.globalState.get<string[]>(NOTIFIED_KEY) ?? [];
+      if (now - w.since < delay + (s.inWorkspace ? 0 : OTHER_WINDOW_GRACE_MS) + (vscode.window.state.focused ? 0 : UNFOCUSED_GRACE_MS)) continue;
+      // Every window runs this: the first to claim the episode (an exclusively created file in the
+      // extension's storage, which all windows share) notifies.
       this.notified.add(key);
-      if (Array.isArray(shared) && shared.includes(key)) continue;
-      void this.ctx.globalState.update(NOTIFIED_KEY, [...(Array.isArray(shared) ? shared : []), key].slice(-200));
+      if (!claimOnce(this.claimsDir(), key, now)) continue;
       this.showWaitingNotice(s, now);
     }
     // Forget finished episodes (a new wait gets a new key anyway).
     for (const k of [...this.notified]) if (!active.has(k)) this.notified.delete(k);
+  }
+
+  private claimsDir(): string {
+    return vscode.Uri.joinPath(this.ctx.globalStorageUri, 'claims').fsPath;
   }
 
   private showWaitingNotice(s: LiveSessionView, now: number) {
@@ -556,10 +576,14 @@ export class SessionsHub implements vscode.Disposable {
     if (!this.spend.loaded || this.spend.loading || !vscode.window.state.focused) return;
     const b = this.budgets();
     if (!(b.daily || b.weekly || b.monthly || b.perRun)) return;
-    const stored = this.ctx.globalState.get<string[]>(BUDGET_KEY);
-    const notified = new Set(Array.isArray(stored) ? stored : []);
-    const before = notified.size;
     const today = localDay(Date.now());
+    // Notices of past periods are dropped: a period's key never comes back.
+    const stored = this.ctx.globalState.get<unknown>(BUDGET_KEY);
+    const notified = new Set(currentBudgetNotices(stored, today));
+    const storedRuns = this.ctx.globalState.get<unknown>(RUN_BUDGET_KEY);
+    const runsNotified = new Set(Array.isArray(storedRuns) ? storedRuns.filter((k): k is string => typeof k === 'string') : []);
+    const before = notified.size;
+    const runsBefore = runsNotified.size;
     const daily = this.spend.dailyTotals();
     const show = this.o.showCost();
     for (const period of BUDGET_PERIODS) {
@@ -586,8 +610,8 @@ export class SessionsHub implements vscode.Disposable {
       for (const it of this.spend.itemTotals().values()) {
         if (it.usd < b.perRun || !it.lastAt || it.lastAt < recent) continue;
         const k = `item:${it.key}:${b.perRun}`;
-        if (notified.has(k)) continue;
-        notified.add(k);
+        if (runsNotified.has(k)) continue;
+        runsNotified.add(k);
         if (shown++ >= 3) continue;
         const what = it.runId ? `Workflow run "${noLinks(it.label)}"` : `Agent "${noLinks(it.label)}"`;
         const cost = show ? fmtCostShort({ usd: it.usd, unpricedTokens: it.unpricedTokens }) : '';
@@ -596,6 +620,7 @@ export class SessionsHub implements vscode.Disposable {
           .then((c) => c && this.o.showPanel('spend'));
       }
     }
-    if (notified.size !== before) void this.ctx.globalState.update(BUDGET_KEY, [...notified].slice(-300));
+    if (notified.size !== before || (Array.isArray(stored) && stored.length !== notified.size)) void this.ctx.globalState.update(BUDGET_KEY, [...notified].slice(-100));
+    if (runsNotified.size !== runsBefore) void this.ctx.globalState.update(RUN_BUDGET_KEY, [...runsNotified].slice(-300));
   }
 }
