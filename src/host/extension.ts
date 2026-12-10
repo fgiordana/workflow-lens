@@ -11,6 +11,7 @@ import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinition
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
 import { HealthModel, setHealthModel } from './health';
+import { SessionsHub } from './sessions';
 import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
@@ -199,6 +200,21 @@ export function activate(ctx: vscode.ExtensionContext) {
   const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, skills, roots(), sel);
   registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
   registerSkillCommands(ctx, skills, (skill?: SkillRef) => showPanel({ section: 'skills', skill }));
+  // Sessions of every project (waiting alerts, the Sessions section) and spend (the Spend section, budgets).
+  const sessions = new SessionsHub(ctx, {
+    configDir: () => path.dirname(projectsDir()),
+    projectsDir,
+    prices: () => store.priceTable,
+    showCost,
+    showPanel: (section) => showPanel({ section }),
+  });
+  DashboardPanel.sessions = sessions;
+  ctx.subscriptions.push(
+    sessions,
+    vscode.commands.registerCommand('workflowLens.showWaitingSessions', () => sessions.pickWaiting()),
+    vscode.commands.registerCommand('workflowLens.showSessions', () => showPanel({ section: 'sessions' })),
+    vscode.commands.registerCommand('workflowLens.showSpend', () => showPanel({ section: 'spend' })),
+  );
   // Health (Problems / Hooks / MCP): transcripts are scanned only while the dashboard shows the section.
   const health = new HealthModel({ projectsDir, configDir: () => path.dirname(projectsDir()), folders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) });
   setHealthModel(health);
@@ -336,6 +352,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         }
         defsTree.refresh();
         skillsTree.refresh();
+        sessions.reconfigure();
       }
     }),
   );

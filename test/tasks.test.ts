@@ -540,8 +540,10 @@ test('liveSessions: a pid owned by another user counts only for a fresh file wri
   assert.deepEqual([...live.keys()].sort(), [ids[0], ids[2]]);
   // Too long ago (no update for a day), even after the boot.
   assert.equal(liveSessions(root, { probe: () => 'foreign', now: now + 2 * 86400e3, bootAt }).size, 0);
-  // A process of ours is live whatever the file's age.
-  assert.equal(liveSessions(root, { probe: () => 'alive', now, bootAt }).size, 4);
+  // A process of ours is live whatever the file's age, unless the file predates the boot (a crash,
+  // then a reboot that gave its pid to another of our processes).
+  assert.deepEqual([...liveSessions(root, { probe: () => 'alive', now, bootAt }).keys()].sort(), [ids[0], ids[2]]);
+  assert.equal(liveSessions(root, { probe: () => 'alive', now, bootAt: 0 }).size, 4);
   assert.equal(liveSessions(root, { probe: () => 'dead', now, bootAt }).size, 0);
 });
 
