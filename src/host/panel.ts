@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import type { SessionsHub } from './sessions';
 import type { LibraryModel } from './library';
 import { parseLibraryAction } from '../shared/library';
 
@@ -46,6 +47,8 @@ const RATE_WINDOW_MS = 30_000;
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
+  /** Sessions across projects and spend (set by the extension); the panel forwards their messages. */
+  static sessions?: SessionsHub;
   /** The Workflows section's Library (set once at activation). */
   static library?: LibraryModel;
   private readonly panel: vscode.WebviewPanel;
@@ -108,6 +111,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
+    if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
     const library = DashboardPanel.library;
     if (library) {
       this.disposables.push(library.onDidChange(() => this.sendLibrary(false)), { dispose: () => library.setVisible(false) });
@@ -539,6 +543,12 @@ export class DashboardPanel implements vscode.Disposable {
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
+      case 'watchSessions':
+      case 'watchSpend':
+      case 'sessionAction':
+        // The hub validates these fields itself and re-resolves sessions by id.
+        DashboardPanel.sessions?.handle(m);
+        break;
       // Block 5: stop tasks and agents, the Library, comparing runs. Only validated ids go on; the
       // commands resolve them again (store, latest Library scan) and confirm.
       case 'stopTask': {
