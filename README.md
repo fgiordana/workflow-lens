@@ -22,7 +22,8 @@ A VS Code extension to monitor, inspect and manage Claude Code **workflows**, th
 - **Background task panel:** the command, status and exit code, the agent or session that started it, the latest Monitor event, and a live tail of its output (ANSI colours and terminal redraws stripped), with Open output and Copy command buttons.
 - **Subagents section:** a table of all definitions, and for each one its description, tools, other frontmatter settings, system prompt, usage, estimated cost by model and the recent agents of that type. It has New, Edit and Delete buttons. Click an agent's type in the inspector to jump to its definition.
 - **Sessions overview** (Agents and Tasks sections, when nothing is selected): each recent session with its workflow, agent and task counts, what is active, and the estimated cost of the main conversation and of the session in total.
-- **Management:** Stop / Resume / Restart through the hook bridge (see `bridge/README.md`), falling back to a prefilled Claude chat.
+- **Management:** Stop / Resume / Restart through the hook bridge: signed requests go to the run's own project folder; Stop to the Claude session that started the run, Resume and Restart to that session or, when it is known to be closed, to any open session of the project. Without a working bridge, or when no hook answers in time, the request opens in a prefilled Claude chat instead. Stop of a run whose session is closed is refused, since that run cannot be running.
+- **Hook bridge setup:** **Workflow Lens: Install Hook Bridge…** (also behind the dashboard's bridge badge and the status bar tooltip) copies the bridge scripts to `~/.claude/workflow-lens/bridge/` and adds its two hooks to this project's `.claude/settings.local.json` or to your user settings, after a confirmation that lists every change. Settings files are edited in place, with a backup; files that are not valid JSON are refused. The shared `.claude/settings.json` is only changed when you choose it. The badge shows whether the bridge is installed, outdated (Update bridge), broken (with the reason) or off, and notes an extra entry that cannot run while another one works. **Uninstall Hook Bridge…** removes only its entries. See `bridge/README.md`.
 
 ### Where the data comes from
 
@@ -35,7 +36,7 @@ It reads Claude Code's local files:
 
 `~/.claude` stands for Claude Code's config folder: `$CLAUDE_CONFIG_DIR` when that is set, else `~/.claude`; `workflowLens.claudeProjectsDir` moves it (its parent folder is used).
 
-The extension writes nothing under `~/.claude` except when you ask it to create or delete a user subagent. Creating writes one new file (it never overwrites). Deleting moves the file to the trash, after a confirmation and a check that it is a regular `.md` file inside the agents folder; if the trash is not available, nothing is deleted.
+The extension writes nothing under `~/.claude` except in two cases. The hook bridge uses `~/.claude/workflow-lens/` (its key and claims from the first Stop / Resume / Restart; the installed scripts and settings backups when you install it), and installing or uninstalling it for all projects edits your user `settings.json` after a confirmation. And it writes when you ask it to create or delete a user subagent. Creating writes one new file (it never overwrites). Deleting moves the file to the trash, after a confirmation and a check that it is a regular `.md` file inside the agents folder; if the trash is not available, nothing is deleted.
 
 Those formats are internal and can change between Claude Code versions; the parser is defensive and degrades gracefully. Large transcripts are read progressively (at most 16 MB per refresh), so a session with a long history can take a few seconds to fill in after the extension starts. A transcript that cannot be read (permissions, a lock) is retried at the normal poll interval and does not keep the extension busy. Sessions follow the same project scope (`showAllProjects`) and history window (`historyDays`) as runs; the most recent `maxSessions` of them are tracked, open sessions first.
 
@@ -93,14 +94,14 @@ Fields are `input`, `output`, `cacheRead`, `cacheWrite5m` and `cacheWrite1h`. A 
 npm install
 npm run build          # dist/extension.js + dist/webview.js
 npm run watch
-npm test               # node:test: parsers, status inference, background tasks, pricing, subagent definitions, bridge validation
+npm test               # node:test: parsers, status inference, background tasks, pricing, subagent definitions, bridge validation, bridge installer, the shared layout, package.json and message consistency
 npm run preview:fixture -- <project-dir>  # that project's real runs → preview/fixture.json for preview/index.html
 npm run wf -- --project <project-dir>   # terminal view of a project's runs (-w watch, -v actions, --all)
 npm run package        # → workflow-lens.vsix
 code --install-extension workflow-lens.vsix
 ```
 
-Visual checks: `preview/index.html` renders the real webview bundle with fixture data and VS Code theme variables. Serve the repo root over HTTP (for example `python3 -m http.server`) and open `/preview/index.html`; query parameters such as `?run=<name>&agent=<label>&itab=tokens&theme=light&cost=off` pick the view. `?section=tasks` or `?section=agents` opens the Tasks or Agents section on the Sessions overview, and `?task=<id or description>` or `?sagent=<agent id or label>` selects a background task or an agent outside a workflow. `?section=defs` opens the Subagents table and `?def=<name>` selects a subagent.
+Visual checks: `preview/index.html` renders the real webview bundle with fixture data and VS Code theme variables. Serve the repo root over HTTP (for example `python3 -m http.server`) and open `/preview/index.html`; query parameters such as `?run=<name>&agent=<label>&itab=tokens&theme=light&cost=off` pick the view, and `&bridge=off|outdated|broken` the bridge badge. `?section=tasks` or `?section=agents` opens the Tasks or Agents section on the Sessions overview, and `?task=<id or description>` or `?sagent=<agent id or label>` selects a background task or an agent outside a workflow. `?section=defs` opens the Subagents table and `?def=<name>` selects a subagent.
 
 ## Settings
 
@@ -111,7 +112,7 @@ Visual checks: `preview/index.html` renders the real webview bundle with fixture
 | `workflowLens.historyDays` | 7 | Hide finished runs older than this |
 | `workflowLens.maxSessions` | 40 | How many recent sessions to track for background tasks, agents outside workflows and session costs |
 | `workflowLens.taskOutputTailKB` | 64 | How much of the end of a task's output file the dashboard shows, in KB |
-| `workflowLens.bridgeTimeoutSeconds` | 6 | How long to wait for the bridge before falling back to the chat |
+| `workflowLens.bridgeTimeoutSeconds` | 6 | How long to wait for the bridge before falling back to the chat (2–60). Requests expire 5 s after this |
 | `workflowLens.notifications` | true | Toasts on completion, failure, stop or stall |
 | `workflowLens.claudeProjectsDir` | `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` | Override the data location; its parent is used as the Claude config folder (user subagents, open sessions, plugins). User or remote settings only: a workspace's `.vscode/settings.json` cannot set it |
 | `workflowLens.showCost` | true | Show estimated costs (API list prices) |

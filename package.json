@@ -176,6 +176,17 @@
         "title": "Show Subagent in Dashboard",
         "category": "Workflow Lens",
         "icon": "$(eye)"
+      },
+      {
+        "command": "workflowLens.installBridge",
+        "title": "Install Hook Bridge…",
+        "category": "Workflow Lens",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "workflowLens.uninstallBridge",
+        "title": "Uninstall Hook Bridge…",
+        "category": "Workflow Lens"
       }
     ],
     "menus": {
@@ -189,6 +200,16 @@
           "command": "workflowLens.refresh",
           "when": "view == workflowLens.runs",
           "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.installBridge",
+          "when": "view == workflowLens.runs",
+          "group": "9_bridge@1"
+        },
+        {
+          "command": "workflowLens.uninstallBridge",
+          "when": "view == workflowLens.runs",
+          "group": "9_bridge@2"
         },
         {
           "command": "workflowLens.openDashboard",
@@ -450,6 +471,7 @@
           "type": "number",
           "default": 6,
           "minimum": 2,
+          "maximum": 60,
           "description": "Seconds to wait for the hook bridge to acknowledge a request before offering the prefilled-chat fallback."
         },
         "workflowLens.notifications": {

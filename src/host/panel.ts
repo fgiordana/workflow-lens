@@ -286,8 +286,8 @@ export class DashboardPanel implements vscode.Disposable {
       case 'revealRun':
         if (paths) void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(paths.runDir));
         break;
-      case 'openBridgeDocs':
-        void vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.joinPath(this.ctx.extensionUri, 'bridge', 'README.md'));
+      case 'installBridge':
+        void vscode.commands.executeCommand('workflowLens.installBridge');
         break;
       case 'copy':
         if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text.slice(0, 200_000));

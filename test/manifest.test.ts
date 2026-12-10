@@ -1,0 +1,97 @@
+// Static consistency of the extension: package.json commands, menus and views against what the
+// host registers; the host <-> webview message names; and what the .vsix ships (the bridge
+// scripts the installer copies). Reads the sources only.
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import { BRIDGE_FILES } from '../src/host/bridgeInstall';
+
+const ROOT = path.resolve(__dirname, '..');
+const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8');
+const sources = (dir: string): string[] =>
+  fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
+const all = (re: RegExp, text: string) => [...text.matchAll(re)].map((m) => m[1]);
+const sorted = (xs: Iterable<string>) => [...new Set(xs)].sort();
+const pkg = JSON.parse(read('package.json'));
+
+test('package.json: every declared command is registered, and every command used is declared', () => {
+  const host = sources('src/host').map(read).join('\n');
+  const declared = sorted(pkg.contributes.commands.map((c: { command: string }) => c.command));
+  const registered = sorted(all(/registerCommand\(\s*'(workflowLens\.[A-Za-z]+)'/g, host));
+  assert.deepEqual(registered, declared);
+  const menus = Object.values(pkg.contributes.menus as Record<string, Array<{ command: string }>>).flat();
+  for (const m of menus) assert.ok(declared.includes(m.command), `menu entry ${m.command}`);
+  // commands run from the code, tree items, links in the welcome views and in markdown
+  const code = [...sources('src/host'), ...sources('src/webview')].map(read).join('\n');
+  const used = [...all(/executeCommand\(\s*'(workflowLens\.[A-Za-z]+)'/g, code), ...all(/command: '(workflowLens\.[A-Za-z]+)'/g, code), ...all(/command:(workflowLens\.[A-Za-z]+)/g, code + JSON.stringify(pkg.contributes.viewsWelcome))];
+  for (const c of used) assert.ok(declared.includes(c), `${c} is used but not declared`);
+  // views: menus and createTreeView name declared views
+  const views = sorted(Object.values(pkg.contributes.views as Record<string, Array<{ id: string }>>).flat().map((v) => v.id));
+  for (const v of all(/view == (workflowLens\.[A-Za-z]+)/g, JSON.stringify(pkg.contributes.menus))) assert.ok(views.includes(v), `menu view ${v}`);
+  assert.deepEqual(sorted(all(/createTreeView\(\s*'(workflowLens\.[A-Za-z]+)'/g, host)), views);
+  // settings the code reads are declared
+  const settings = Object.keys(pkg.contributes.configuration.properties).map((k) => k.replace(/^workflowLens\./, ''));
+  const data = [...sources('src/data'), ...sources('src/host')].map(read).join('\n');
+  for (const k of all(/get<[^>]+>\('([A-Za-z]+)'/g, data)) assert.ok(settings.includes(k), `setting ${k}`);
+  // and the README's settings table lists exactly them
+  const readme = read('README.md');
+  const table = readme.slice(readme.indexOf('## Settings'));
+  assert.deepEqual(sorted(all(/^\| `workflowLens\.([A-Za-z]+)` \|/gm, table)), sorted(settings));
+});
+
+test('protocol: the host and the webview use the same message names, in both directions', () => {
+  const protocol = read('src/shared/protocol.ts');
+  const block = (name: string) => protocol.slice(protocol.indexOf(`export type ${name} =`)).split(/\n\n|;\n\n/)[0];
+  const types = (name: string) => sorted(all(/type: '([A-Za-z]+)'/g, block(name)));
+  const panel = read('src/host/panel.ts');
+  const webview = sources('src/webview').map(read).join('\n');
+  // webview -> host: each one is sent by the webview, and the host handles exactly these
+  const toHost = types('WebviewToHost');
+  assert.ok(toHost.length > 5);
+  assert.deepEqual(sorted(all(/case '([A-Za-z]+)':/g, panel)), toHost, 'panel.ts handles every declared message, and only those');
+  for (const t of toHost) assert.ok(new RegExp(`type: '${t}'`).test(webview), `the webview sends '${t}'`);
+  // host -> webview: each one is posted by the host and handled by the webview
+  const toWebview = types('HostToWebview');
+  for (const t of toWebview) {
+    assert.ok(new RegExp(`type: '${t}'`).test(panel), `panel.ts posts '${t}'`);
+    assert.ok(new RegExp(`\\.type === '${t}'`).test(read('src/webview/main.tsx')), `main.tsx handles '${t}'`);
+  }
+});
+
+/** A .vscodeignore pattern as a regular expression over repository-relative paths. */
+function ignoreRe(pattern: string): RegExp {
+  let re = '';
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '*' && pattern[i + 1] === '*') {
+      re += pattern[i + 2] === '/' ? '(?:.*/)?' : '.*';
+      i += pattern[i + 2] === '/' ? 2 : 1;
+    } else if (ch === '*') re += '[^/]*';
+    else if (ch === '?') re += '[^/]';
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}(?:/.*)?$`);
+}
+
+test('package: the .vsix ships every bridge script the installer copies (and the bridge README)', () => {
+  const rules = read('.vscodeignore')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  const shipped = (f: string) => {
+    let out = true;
+    for (const r of rules) {
+      const neg = r.startsWith('!');
+      if (ignoreRe(neg ? r.slice(1) : r).test(f)) out = neg;
+    }
+    return out;
+  };
+  assert.ok(!shipped('src/data/store.ts') && !shipped('dist/extension.js.map') && shipped('dist/extension.js'), 'the rules are read as vsce reads them');
+  for (const f of [...BRIDGE_FILES, 'README.md', 'settings.snippet.json', 'CLAUDE-SECTION.md']) assert.ok(shipped(`bridge/${f}`), `bridge/${f} is in the .vsix`);
+  for (const f of fs.readdirSync(path.join(ROOT, 'bridge')).filter((n) => n.endsWith('.mjs'))) assert.ok((BRIDGE_FILES as readonly string[]).includes(f), `bridge/${f} is installed with the others`);
+  assert.ok(!shipped('bridge/claude-layout.d.mts') && !shipped('bridge/lib.d.mts'), 'type declarations stay out');
+  // the bundles the extension needs at runtime
+  assert.equal(pkg.main, './dist/extension.js');
+  assert.ok(shipped('dist/webview.js') && shipped('media/activity.svg'));
+});

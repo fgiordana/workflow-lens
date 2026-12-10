@@ -237,10 +237,24 @@ export interface ControlRequestState {
   updatedAt: number;
 }
 
+/**
+ * Health of the hook bridge (see src/host/bridgeInstall.ts): `installed` and current; `outdated`
+ * (older or modified scripts, an old entry; requests still go through); `broken` (a script or the
+ * key is missing, hooks are disabled, …); `off` (no Workflow Lens hook in user or project settings).
+ */
+export type BridgeState = 'installed' | 'outdated' | 'broken' | 'off';
+
 export interface BridgeInfo {
+  /** Requests are sent through the hook bridge (otherwise actions open the prefilled chat). */
   installed: boolean;
-  /** Human readable reason when not installed. */
+  /** Absent from older hosts: derive it from `installed`. */
+  state?: BridgeState;
+  /** Where it is installed, or why it is off. */
   detail?: string;
+  /** Why it is outdated or broken. */
+  reason?: string;
+  /** Something worth fixing that does not stop it working: an entry of ours that cannot run next to one that does. */
+  warning?: string;
 }
 
 // ---------------------------------------------------------------- subagent definitions
@@ -348,7 +362,8 @@ export type WebviewToHost =
   | { type: 'openJournal'; runId: string }
   | { type: 'openTranscript'; ref: AgentRef }
   | { type: 'revealRun'; runId: string }
-  | { type: 'openBridgeDocs' }
+  /** Install, update or repair the hook bridge (the host asks where and confirms). */
+  | { type: 'installBridge' }
   | { type: 'copy'; text: string }
   /** Subagent management; the host re-resolves the definition and asks for confirmation itself. */
   | { type: 'defAction'; action: 'new' | 'refresh' }
