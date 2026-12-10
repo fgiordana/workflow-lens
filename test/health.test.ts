@@ -13,18 +13,22 @@ import {
   exampleId,
   fixFor,
   inputSummary,
-  isNarrowRule,
+  isAllowlistedRule,
+  isReadOnlyMcpTool,
   keyLine,
+  mcpToolWords,
   normalizeMessage,
+  oneClickPrefix,
   serverResolver,
   signatureOf,
   splitCommand,
   suggestRules,
+  uniqueByKey,
   type ProblemEvent,
 } from '../src/data/problems';
 import { REDACTED, plainText, redactArgs, redactText, redactUrl } from '../src/data/redact';
 import { HealthScanner, TranscriptState, readTranscript } from '../src/data/healthScan';
-import { buildHealthView } from '../src/data/healthView';
+import { buildHealthView, folderForProblem } from '../src/data/healthView';
 import { attachRuns, hookScript, managedHookFiles, matchRun, readHookConfig } from '../src/data/hookConfig';
 import { claudeJsonPath, describeServer, mcpHealth, readMcpConfig, readNeedsAuthCache, statusOf } from '../src/data/mcpConfig';
 import { addAllowRules, applyRuleEdit, describeRuleEdit, planRuleEdit } from '../src/host/permissionEdit';
@@ -161,6 +165,34 @@ test('commandPrefix: read-only commands alone, others with a subcommand, interpr
     'terraform apply',
     'xargs rm',
     'mytool sk-abcdefghijklmnopqrstuvwx',
+    // Other code run through a runner, wherever the runner is in the prefix.
+    'poetry run python x.py',
+    'pipenv run python x.py',
+    'conda run python x.py',
+    'nice python3 x.py',
+    'yarn node x.js',
+    'mise x node',
+    'git submodule foreach ls',
+    'pnpm exec tsc',
+    'npx tsx x.ts',
+    'npx -y node x.js',
+    // Destructive words inside longer words.
+    'aws ec2 terminate-instances --instance-ids i-1',
+    'aws s3api delete-bucket --bucket b',
+    'aws iam create-access-key',
+    'git stash clear',
+    'git update-ref -d HEAD',
+    'git reflog expire --all',
+    'redis-cli flushall',
+    'kubectl rollout undo deploy/x',
+    'kubectl patch deploy x',
+    'npx rimraf dist',
+    'npm version major',
+    // Not read-only after all, and path-qualified names.
+    'rg --pre sh x',
+    'yq -i x',
+    'xxd -r a b',
+    './ls',
   ]) {
     assert.equal(p(bad), undefined, bad);
   }
@@ -170,36 +202,58 @@ test('splitCommand / bashRules: compound commands get one rule each; unsafe synt
   assert.deepEqual(splitCommand('cd src && npm test 2>&1 | head -5'), ['cd src', 'npm test', 'head -5']);
   assert.deepEqual(splitCommand("echo 'a && b'"), ["echo 'a && b'"]);
   for (const bad of ['echo $(whoami)', 'echo `id`', 'ls > out.txt', 'sleep 1 &', '(cd x; ls)', 'echo "$HOME"', 'ls\nrm x', 'echo ${X}']) assert.equal(splitCommand(bad), undefined, bad);
-  assert.deepEqual(bashRules('cd src && npm test 2>&1 | head -5'), { rules: ['Bash(cd:*)', 'Bash(npm test:*)', 'Bash(head:*)'] });
-  assert.deepEqual(bashRules('git status && git status'), { rules: ['Bash(git status:*)'] });
+  const mixed = bashRules('cd src && npm test 2>&1 | head -5');
+  assert.ok('rules' in mixed && !mixed.oneClick);
+  assert.deepEqual(mixed.rules, ['Bash(cd:*)', 'Bash(npm test:*)', 'Bash(head:*)']);
+  assert.match(mixed.warning, /`npm test` with any arguments/);
+  assert.deepEqual(bashRules('git status && git status'), { rules: ['Bash(git status:*)'], oneClick: true });
+  assert.deepEqual(bashRules('cat a.txt | head -5 && ls -la'), { rules: ['Bash(cat:*)', 'Bash(head:*)', 'Bash(ls:*)'], oneClick: true });
   assert.ok('reason' in bashRules('git status && rm -rf x'));
   assert.ok('reason' in bashRules('a b && c d && e f && g h && i j'));
   assert.ok('reason' in bashRules(undefined));
 });
 
-test('suggestRules and isNarrowRule: only narrow rules, re-validated before writing', () => {
-  assert.deepEqual(suggestRules('mcp__srv__do_it', {}), { rules: ['mcp__srv__do_it'] });
-  assert.deepEqual(suggestRules('WebFetch', { domain: 'docs.example.com' }), { rules: ['WebFetch(domain:docs.example.com)'] });
+test('suggestRules and isAllowlistedRule: one click only for the allowlist, checked on its own before writing', () => {
+  const doIt = suggestRules('mcp__srv__do_it', {});
+  assert.ok('rules' in doIt && !doIt.oneClick && /call `mcp__srv__do_it` with any arguments/.test(doIt.warning));
+  assert.deepEqual(suggestRules('mcp__srv__get_issue', {}), { rules: ['mcp__srv__get_issue'], oneClick: true });
+  assert.deepEqual(suggestRules('WebFetch', { domain: 'docs.example.com' }), { rules: ['WebFetch(domain:docs.example.com)'], oneClick: true });
   assert.ok('reason' in suggestRules('WebFetch', {}));
   assert.ok('reason' in suggestRules('Write', {}));
   assert.ok('reason' in suggestRules(undefined, {}));
-  for (const ok of ['Bash(git status:*)', 'Bash(ls:*)', 'Bash(npm run build:*)', 'mcp__a__b', 'WebFetch(domain:x.org)', 'WebSearch']) assert.ok(isNarrowRule(ok), ok);
-  for (const bad of ['Bash', 'Bash(*)', 'Bash(:*)', 'Bash(rm:*)', 'Bash(git:*)', 'Bash(npm install:*)', 'Bash(git status)', 'Read(**)', 'Write', 'mcp__a', 'WebFetch(domain:*)', 'WebFetch', 'Bash(git status:*)\n']) {
-    assert.equal(isNarrowRule(bad), false, bad);
+  for (const ok of ['Bash(git status:*)', 'Bash(ls:*)', 'Bash(git blame:*)', 'mcp__a__get_b', 'mcp__q__getSymbolDefs', 'WebFetch(domain:x.org)', 'WebSearch']) assert.ok(isAllowlistedRule(ok), ok);
+  for (const bad of [
+    'Bash', 'Bash(*)', 'Bash(:*)', 'Bash(rm:*)', 'Bash(git:*)', 'Bash(npm install:*)', 'Bash(git status)', 'Read(**)', 'Write', 'mcp__a', 'WebFetch(domain:*)', 'WebFetch', 'Bash(git status:*)\n',
+    // Derivable, but not on the allowlist: shown to copy only.
+    'Bash(npm run build:*)', 'Bash(npm test:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git grep:*)', 'Bash(rg:*)', 'Bash(yq:*)', 'Bash(xxd:*)', 'Bash(echo:*)',
+    'Bash(poetry run python:*)', 'Bash(./ls:*)', 'Bash(/tmp/x/cat:*)', 'Bash(/bin/ls:*)', 'Bash(ls :*)', 'Bash(git  status:*)',
+    'mcp__a__b', 'mcp__github__delete_repository', 'mcp__shell__run_command', 'mcp__x__get_and_delete', 'mcp__x__list_secrets', 'mcp__x__query_sql', 'mcp__x__getAndUpdate',
+  ]) {
+    assert.equal(isAllowlistedRule(bad), false, bad);
   }
+  assert.deepEqual(mcpToolWords('mcp__q__getSymbolDefs'), ['get', 'symbol', 'defs']);
+  assert.deepEqual(mcpToolWords('mcp__core-tools__fetch-slack-thread'), ['fetch', 'slack', 'thread']);
+  assert.equal(isReadOnlyMcpTool('mcp__plugin_x_y__get_context'), true);
+  assert.equal(oneClickPrefix('git status --short'), 'git status');
+  assert.equal(oneClickPrefix('./ls'), undefined);
+  assert.equal(oneClickPrefix('/tmp/x/cat foo'), undefined);
 });
 
 const ev = (p: Partial<ProblemEvent>): ProblemEvent => ({ kind: 'tool', cls: 'exit 1', norm: 'boom', message: 'boom', project: '-p', file: '/f.jsonl', line: 1, at: Date.now() - H, ...p });
 
-test('fixFor: allow rules for classifier and user denials only; sandbox, hook, MCP and API advice', () => {
-  const den = fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git status' }));
+test('fixFor: allow rules for auto mode denials only; sandbox, hook, MCP and API advice', () => {
+  const den = fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git status', denial: 'automode-blocked' }));
   assert.deepEqual(den.fix, { kind: 'allowRule', rules: ['Bash(git status:*)'], tool: 'Bash' });
-  const no = fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'rm -rf /' }));
+  const copy = fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'npm run build', denial: 'automode-blocked' }));
+  assert.equal(copy.fix?.kind, 'copyRule');
+  assert.deepEqual(copy.fix?.kind === 'copyRule' && copy.fix.rules, ['Bash(npm run build:*)']);
+  const no = fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'rm -rf /', denial: 'automode-blocked' }));
   assert.equal(no.fix, undefined);
   assert.match(no.noFix!, /rm/);
   assert.equal(fixFor(ev({ kind: 'denied', cls: 'cancelled', tool: 'Bash', command: 'git status' })).fix, undefined);
   assert.equal(fixFor(ev({ kind: 'denied', cls: 'rejected', tool: 'Bash', command: 'git status' })).fix?.kind, 'hint');
-  assert.equal(fixFor(ev({ kind: 'denied', cls: 'classifier unavailable', tool: 'WebSearch' })).fix?.kind, 'allowRule');
+  assert.equal(fixFor(ev({ kind: 'denied', cls: 'classifier unavailable', tool: 'WebSearch', denial: 'automode-unavailable' })).fix?.kind, 'allowRule');
+  assert.equal(fixFor(ev({ kind: 'denied', cls: 'classifier unavailable', tool: 'WebSearch', denial: 'automode-parsing-error' })).fix, undefined);
   assert.equal(fixFor(ev({ kind: 'denied', cls: 'safety check', tool: 'Bash' })).fix?.kind, 'hint');
   assert.equal(fixFor(ev({ kind: 'denied', cls: 'rule', tool: 'Bash', command: 'git status' })).fix?.kind, 'hint');
   assert.deepEqual(fixFor(ev({ kind: 'sandbox', cls: 'network', host: 'a.io' })).fix, { kind: 'sandboxNetwork', host: 'a.io' });
@@ -219,8 +273,8 @@ test('aggregateProblems groups by signature, counts sessions, bounds examples an
     ev({ norm: 'other', sessionId: 's1', line: 4, at: now - 3 * H }),
     ev({ norm: 'old', line: 5, at: now - 400 * H }),
     ev({ norm: 'undated', line: 6, at: undefined }),
-    ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git status', norm: 'x', line: 7 }),
-    ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git diff', norm: 'x', line: 8 }),
+    ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git status', norm: 'x', line: 7, denial: 'automode-blocked' }),
+    ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command: 'git diff', norm: 'x', line: 8, denial: 'automode-blocked' }),
   ];
   const a = aggregateProblems(events, { since: now - 100 * H, now, maxExamples: 2 });
   assert.equal(a.totals.occurrences, 6);
@@ -620,13 +674,13 @@ test('addAllowRules: new file, missing keys, appends, already present, conflicts
   const a = addAllowRules(base, ['Bash(git status:*)']);
   assert.deepEqual(JSON.parse(a.text), { model: 'opus', env: { A: '1' }, permissions: { allow: ['Bash(git status:*)'] } });
   assert.ok(a.text.startsWith('{\n  "model": "opus",\n  "env": { "A": "1" }'), 'the rest of the file is untouched');
-  const withAllow = '{\n  "permissions": {\n    "allow": ["Bash(ls:*)"],\n    "deny": ["Bash(npm test:*)"]\n  }\n}\n';
-  const b = addAllowRules(withAllow, ['Bash(git status:*)', 'Bash(ls:*)', 'Bash(npm test:*)']);
-  assert.deepEqual(b.added, ['Bash(git status:*)', 'Bash(npm test:*)']);
+  const withAllow = '{\n  "permissions": {\n    "allow": ["Bash(ls:*)"],\n    "deny": ["Bash(cat:*)"]\n  }\n}\n';
+  const b = addAllowRules(withAllow, ['Bash(git status:*)', 'Bash(ls:*)', 'Bash(cat:*)']);
+  assert.deepEqual(b.added, ['Bash(git status:*)', 'Bash(cat:*)']);
   assert.deepEqual(b.present, ['Bash(ls:*)']);
-  assert.deepEqual(b.conflicts, ['Bash(npm test:*)']);
-  assert.deepEqual(JSON.parse(b.text).permissions.allow, ['Bash(ls:*)', 'Bash(git status:*)', 'Bash(npm test:*)']);
-  assert.deepEqual(b.allowAfter, ['Bash(ls:*)', 'Bash(git status:*)', 'Bash(npm test:*)']);
+  assert.deepEqual(b.conflicts, ['Bash(cat:*)']);
+  assert.deepEqual(JSON.parse(b.text).permissions.allow, ['Bash(ls:*)', 'Bash(git status:*)', 'Bash(cat:*)']);
+  assert.deepEqual(b.allowAfter, ['Bash(ls:*)', 'Bash(git status:*)', 'Bash(cat:*)']);
   const same = addAllowRules(withAllow, ['Bash(ls:*)']);
   assert.deepEqual([same.added, same.text], [[], withAllow]);
   const noAllow = addAllowRules('{"permissions":{"deny":[]}}', ['WebSearch']);
@@ -652,6 +706,8 @@ test('addAllowRules refuses what it cannot edit safely', () => {
   refuse('{}', ['Bash(rm:*)']);
   refuse('{}', ['Bash(*)']);
   refuse('{}', ['Read(**)']);
+  // Not on the one-click allowlist, however narrow they look.
+  for (const rule of ['Bash(npm run build:*)', 'Bash(git diff:*)', 'Bash(poetry run python:*)', 'Bash(./ls:*)', 'mcp__github__delete_repository', 'mcp__shell__run_command']) refuse('{}', [rule]);
 });
 
 test('planRuleEdit / applyRuleEdit: writes with a backup, refuses changed files and links out of the project', () => {
@@ -666,11 +722,11 @@ test('planRuleEdit / applyRuleEdit: writes with a backup, refuses changed files 
 
   // An existing file: backed up first, then edited.
   const before = fs.readFileSync(loc.file, 'utf8');
-  const plan2 = planRuleEdit(loc, ['Bash(npm test:*)']);
+  const plan2 = planRuleEdit(loc, ['Bash(git ls-files:*)']);
   const r = applyRuleEdit(plan2, config);
   assert.ok(r.backup && r.backup.startsWith(path.join(config, 'workflow-lens', 'backups')));
   assert.equal(fs.readFileSync(r.backup!, 'utf8'), before);
-  assert.deepEqual(JSON.parse(fs.readFileSync(loc.file, 'utf8')).permissions.allow, ['Bash(git status:*)', 'Bash(npm test:*)']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(loc.file, 'utf8')).permissions.allow, ['Bash(git status:*)', 'Bash(git ls-files:*)']);
 
   // Changed after planning: nothing written.
   const plan3 = planRuleEdit(loc, ['WebSearch']);
@@ -694,6 +750,15 @@ test('planRuleEdit / applyRuleEdit: writes with a backup, refuses changed files 
   const user = settingsLocations(config).find((l) => l.scope === 'user')!;
   applyRuleEdit(planRuleEdit(user, ['WebSearch']), config);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(config, 'settings.json'), 'utf8')), { permissions: { allow: ['WebSearch'] } });
+
+  // Planned while .claude did not exist, then .claude became a link out of the project: nothing written there.
+  const ws2 = tmp('edit-ws2');
+  const away = tmp('edit-away');
+  const loc2 = settingsLocations(config, ws2).find((l) => l.scope === 'local')!;
+  const plan4 = planRuleEdit(loc2, ['WebSearch']);
+  fs.symlinkSync(away, path.join(ws2, '.claude'));
+  assert.throws(() => applyRuleEdit(plan4, config), SettingsError);
+  assert.deepEqual(fs.readdirSync(away), []);
 });
 
 // ---------------------------------------------------------------- messages and UI state
@@ -806,4 +871,175 @@ test('hookScript finds the script file a hook runs (never a binary, never throug
   assert.equal(hookScript('check.sh', undefined, env), undefined, 'relative names are not looked up');
   assert.equal(hookScript('$OTHER/check.sh', undefined, env), undefined);
   assert.equal(hookScript(undefined, undefined, env), undefined);
+});
+
+// ---------------------------------------------------------------- review fixes
+
+test('one click only for allowlisted commands: runners, destructive words and path-qualified names never get it', () => {
+  const denied = (command: string) => fixFor(ev({ kind: 'denied', cls: 'classifier', tool: 'Bash', command, denial: 'automode-blocked' }));
+  for (const command of [
+    'poetry run python x.py', 'pipenv run python x.py', 'conda run python x.py', 'nice python3 x.py', 'yarn node x.js', 'mise x node', 'git submodule foreach ls', 'npx tsx x.ts', 'npx -y node x.js',
+    'aws ec2 terminate-instances --instance-ids i-1', 'aws s3api delete-bucket --bucket b', 'aws iam create-access-key', 'git stash clear', 'git update-ref -d HEAD', 'git reflog expire --all',
+    'redis-cli flushall', 'kubectl rollout undo deploy/x', 'kubectl patch deploy x', 'npx rimraf dist', 'npm version major',
+    'rg --pre sh x', 'yq -i x', 'xxd -r a b', './ls', '/tmp/x/cat foo', 'git diff --output=/tmp/x', 'git log', 'git grep -Ox a', 'npm test', 'npm run build',
+  ]) {
+    const f = denied(command);
+    assert.notEqual(f.fix?.kind, 'allowRule', command);
+    // What is shown to copy is never on the allowlist, and never names a runner.
+    if (f.fix?.kind === 'copyRule') {
+      for (const r of f.fix.rules) assert.equal(isAllowlistedRule(r), false, r);
+      assert.ok(!/python|node|tsx|foreach|terminate|delete|flushall|rimraf/.test(f.fix.rules.join(' ')), f.fix.rules.join(' '));
+    }
+  }
+  for (const command of ['git status --short', 'ls -la src', 'cat a.txt | head -5', 'git blame src/a.ts', 'jq .name package.json']) assert.equal(denied(command).fix?.kind, 'allowRule', command);
+  const mcp = (tool: string) => fixFor(ev({ kind: 'denied', cls: 'classifier', tool, denial: 'automode-blocked' })).fix?.kind;
+  assert.equal(mcp('mcp__github__delete_repository'), 'copyRule');
+  assert.equal(mcp('mcp__shell__run_command'), 'copyRule');
+  assert.equal(mcp('mcp__github__get_issue'), 'allowRule');
+  assert.equal(mcp('mcp__core-tools__fetch-slack-thread'), 'allowRule');
+});
+
+test('a denial quoted in tool output is not an auto mode denial: no rule without toolDenialKind', () => {
+  const projects = tmp('fake');
+  const file = path.join(projects, '-p', `${SID}.jsonl`);
+  const quoted = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Scope]';
+  write(file, use('toolu_a', 'Bash', { command: 'git status' }) + result('toolu_a', `Exit code 1\n${quoted}`) + use('toolu_b', 'Bash', { command: 'git status' }) + result('toolu_b', quoted));
+  const t = new TranscriptState(file, { project: '-p', sessionId: SID });
+  readTranscript(t, { left: 1e9 });
+  assert.equal(t.problems.length, 2);
+  for (const p of t.problems) {
+    const f = fixFor(p);
+    assert.ok(f.fix?.kind !== 'allowRule' && f.fix?.kind !== 'copyRule', JSON.stringify(f));
+  }
+  assert.match(fixFor(t.problems[1]).noFix!, /auto mode/);
+});
+
+test('a command too long for a rule is left out, not clipped into a rule for a cut word', () => {
+  const long = `aws s3 ls ${'a'.repeat(2100)}`;
+  assert.match((bashRules(long) as { reason: string }).reason, /too long/);
+  const projects = tmp('long');
+  const file = path.join(projects, '-p', `${SID}.jsonl`);
+  write(file, use('toolu_l', 'Bash', { command: long }) + result('toolu_l', 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [X]', { toolDenialKind: 'automode-blocked' }));
+  const t = new TranscriptState(file, { project: '-p', sessionId: SID });
+  readTranscript(t, { left: 1e9 });
+  assert.equal(t.problems[0].command, undefined);
+  assert.equal(fixFor(t.problems[0]).fix, undefined);
+  assert.ok(t.problems[0].input!.length <= 301, 'the input shown is still there, clipped');
+});
+
+test('redaction stays fast on long adversarial text', () => {
+  const inputs = [
+    'a'.repeat(200000),
+    'a.'.repeat(100000),
+    '-a'.repeat(100000),
+    'a://'.repeat(50000),
+    'token'.repeat(40000),
+    `http://${'a'.repeat(200000)}`,
+    'http://a@'.repeat(20000),
+    `${'x_'.repeat(50000)}=1`,
+    `mysql ${'a '.repeat(50000)}`,
+    `"${'a'.repeat(100000)}`,
+  ];
+  for (const s of inputs) {
+    const t0 = Date.now();
+    redactText(s);
+    redactText(s.slice(0, 20000), 20000);
+    const ms = Date.now() - t0;
+    assert.ok(ms < 300, `${JSON.stringify(s.slice(0, 12))}… took ${ms} ms`);
+  }
+  assert.ok(redactText('x '.repeat(10000)).length <= 8001, 'clipped before redacting');
+  assert.ok(!redactText(`${'word '.repeat(1599)}abcdefghij${'k'.repeat(40)}`).includes('abcdefghij'), 'a token cut by the clip is dropped, not shown in part');
+});
+
+test('redaction: user:password flags, attached passwords, short tokens, ids in URLs, quoted values, @ in passwords', () => {
+  const hides = (text: string, ...secrets: string[]) => {
+    const r = redactText(text);
+    for (const s of secrets) assert.ok(!r.includes(s), `${s} in ${r}`);
+    return r;
+  };
+  hides('curl -u admin:hunter2 https://x.io', 'hunter2');
+  hides('curl --user=admin:hunter2 https://x.io', 'hunter2');
+  assert.equal(redactText('git status -u no'), 'git status -u no', 'no user:password, nothing hidden');
+  hides('mysql -h db -u root -pS3cret mydb', 'S3cret');
+  hides('mysqldump -pS3cret x', 'S3cret');
+  hides('sshpass -p hunter2 ssh host', 'hunter2');
+  hides('sshpass -phunter2 ssh host', 'hunter2');
+  hides('git push https://oauth2:glpat-abcdefghij1234567890@gitlab.com/x', 'glpat-');
+  hides('token glpat-abcdefghij1234567890 expired', 'glpat-abcdefghij');
+  hides('POST https://hooks.slack.com/services/T0000/B0000/XXXXXXXXXXXXXXXXXXXXXXXX failed', 'XXXXXXXXXXXX', 'T0000/B0000');
+  hides('url https://mcp.pipedream.net/3f2a1b9c-1111-2222-3333-444455556666/github', '3f2a1b9c-1111');
+  hides('remote https://api.example.com/v1/0123456789abcdef0123456789abcdef01234567/data', '0123456789abcdef0123');
+  assert.equal(redactText('commit 0123456789abcdef0123456789abcdef01234567 ok'), 'commit 0123456789abcdef0123456789abcdef01234567 ok', 'a git id in text is kept');
+  hides('api_key=0123456789abcdef0123456789abcdef01234567', '0123456789abcdef');
+  assert.equal(redactText('PGPASSWORD="hunter two words" psql'), `PGPASSWORD="${REDACTED}" psql`);
+  assert.equal(redactText(`{"password": "a b c", "user": "x"}`), `{"password": "${REDACTED}", "user": "x"}`);
+  hides('postgres://u:p@ss@db:5432/app', 'p@ss', 'ss@db', ':p');
+  assert.ok(redactText('postgres://u:p@ss@db:5432/app').includes('@db:5432/app'), 'the host stays');
+  hides('aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'wJalrXUtnFEMI', 'K7MDENG');
+  hides('aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'K7MDENG');
+  assert.equal(redactText('the session-id lookup failed'), 'the session-id lookup failed', 'words after a secret name are kept');
+  hides('github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz', 'github_pat_11');
+  hides('sk_live_abcdef1234567890', 'sk_live_');
+  assert.equal(redactUrl('https://mcp.pipedream.net/3f2a1b9c-1111-2222-3333-444455556666/github'), `https://mcp.pipedream.net/${REDACTED}/github`);
+  assert.equal(redactUrl('https://hooks.slack.com/services/T0/B0/XXXXXXXXXXXXXXXXXXXXXXXX'), `https://hooks.slack.com/services/${REDACTED}`);
+  assert.deepEqual(redactArgs(['-u', 'admin:pw', '-p', 'secret', '--key', 'k1', '--user', 'bob', '--pass', 'x', '-v']), ['-u', REDACTED, '-p', REDACTED, '--key', REDACTED, '--user', REDACTED, '--pass', REDACTED, '-v']);
+  assert.deepEqual(redactArgs(['-h', 'db', '-pS3cret'], '/usr/local/bin/mysql'), ['-h', 'db', `-p${REDACTED}`]);
+  assert.deepEqual(redactArgs(['-pthread'], 'cc'), ['-pthread'], '-p attached only hides for MySQL clients');
+});
+
+test('records copied into resumed or forked sessions, and subagent calls in progress records, count once', () => {
+  const projects = tmp('dup');
+  const dir = path.join(projects, '-w-proj');
+  const fork = '9a1b2c3d-1111-2222-3333-444455556666';
+  const rec = (o: Record<string, unknown>) => line({ timestamp: iso(H), ...o });
+  const lines = [
+    use('toolu_1', 'Bash', { command: 'make' }),
+    rec({ type: 'user', uuid: 'u-1', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: true, content: 'Exit code 2\nmake: *** no rule' }] } }),
+    rec({ type: 'system', subtype: 'api_error', uuid: 'u-2', error: { status: 503, message: 'Service Unavailable' } }),
+    rec({ type: 'system', subtype: 'stop_hook_summary', uuid: 'u-3', hookInfos: [{ command: 'notify.sh', durationMs: 3 }], hookErrors: [], failedHookErrorIndexes: [] }),
+    rec({ type: 'progress', uuid: 'u-4', data: { message: { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_m', name: 'mcp__srv__a', input: {} }] } } } }),
+  ].join('');
+  write(path.join(dir, `${SID}.jsonl`), lines);
+  write(path.join(dir, `${fork}.jsonl`), lines); // a fork: the same records, copied
+  write(path.join(dir, SID, 'subagents', 'agent-a1b2c3.jsonl'), use('toolu_m', 'mcp__srv__a', {}));
+  const scanner = new HealthScanner({ projectsDir: projects, projects: ['-w-proj'], days: 7 });
+  scanner.step(1e9);
+  assert.equal(scanner.transcripts().length, 3);
+  const { view } = buildHealthView({ scanner, days: 7, allProjects: false, mcpEntries: [{ name: 'srv', type: 'http', ref: { scope: 'user', file: '/c.json', display: '~/.claude.json' } }], mcpSources: [], needsAuth: new Map(), workspace: false });
+  assert.equal(view.totals.occurrences, 2, 'the tool error and the API error, once each');
+  assert.deepEqual(view.problems.map((g) => g.count), [1, 1]);
+  assert.equal(view.hooks.unmatched.find((u) => u.command === 'notify.sh')!.stats.count, 1);
+  assert.equal(view.mcp.servers.find((s) => s.name === 'srv')!.calls, 1);
+  assert.deepEqual(uniqueByKey([{ key: 'a' }, { key: 'a' }, {}, {}]).length, 3);
+});
+
+test('HealthScanner forgets the state of transcripts that fall out of the range', () => {
+  const { projects, file } = fixture();
+  const threeDays = (Date.now() - 3 * 24 * H) / 1000;
+  fs.utimesSync(file, threeDays, threeDays);
+  const s = new HealthScanner({ projectsDir: projects, projects: ['-w-proj'], days: 7 });
+  s.step(1e9);
+  assert.ok(s.transcript(file)!.problems.length > 0);
+  // The range shrinks (or time passes): the file's state is dropped, not kept for later.
+  s.setScope({ days: 1 });
+  s.list(true);
+  assert.equal(s.transcript(file), undefined);
+  assert.equal(s.transcripts().length, 0);
+  // Back to 7 days: read again from the start.
+  s.setScope({ days: 7 });
+  s.step(1e9);
+  assert.ok(s.transcript(file)!.problems.length > 0);
+});
+
+test('folderForProblem: the recorded working folder decides between folders whose project names collide', () => {
+  const a = '/a/b-c';
+  const b = '/a/b/c';
+  assert.equal(folderForProblem([a, b], '-a-b-c', ['/a/b/c']), b);
+  assert.equal(folderForProblem([a, b], '-a-b-c', ['/a/b/c/src/x']), b, 'a subfolder of it');
+  assert.equal(folderForProblem([a, b], '-a-b-c', ['/a/b-c']), a);
+  assert.equal(folderForProblem([a, b], '-a-b-c', []), undefined, 'ambiguous without a working folder');
+  assert.equal(folderForProblem([a], '-a-b-c', [undefined]), a);
+  assert.equal(folderForProblem([a], '-a-b-c', ['/elsewhere']), undefined, 'it ran elsewhere');
+  assert.equal(folderForProblem([a], '-other', ['/a/b-c']), undefined);
+  assert.equal(folderForProblem([a], undefined, []), undefined);
 });

@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import type { HealthView, McpSourceFile } from '../shared/health';
 import type { HealthScanner } from './healthScan';
 import { attachRuns, matchRun, type HookConfig } from './hookConfig';
+import { projectSlug } from '../../bridge/claude-layout.mjs';
 import { mcpHealth, type ServerEntry } from './mcpConfig';
-import { aggregateProblems, serverResolver, type Aggregated } from './problems';
+import { aggregateProblems, serverResolver, uniqueByKey, type Aggregated } from './problems';
 
 export interface HealthViewInput {
   scanner: HealthScanner;
@@ -28,9 +29,10 @@ export function buildHealthView(i: HealthViewInput): { view: HealthView; agg: Ag
   const { scanner } = i;
   const since = scanner.since;
   const files = scanner.transcripts();
-  const problems = () => files.flatMap((t) => t.problems);
+  // Each record once, however many transcripts it was copied into.
+  const problems = uniqueByKey(files.flatMap((t) => t.problems));
   const hookConfig = i.hookConfig ?? { view: { hooks: [], sources: [] }, raw: [] };
-  const agg = aggregateProblems(problems(), { since, now, serverName: serverResolver(i.mcpEntries.map((e) => e.name)) });
+  const agg = aggregateProblems(problems, { since, now, serverName: serverResolver(i.mcpEntries.map((e) => e.name)) });
   // A failing hook's group opens the configured hook when its command matches one.
   for (const g of agg.groups) {
     if (g.fix?.kind !== 'hook') continue;
@@ -40,7 +42,7 @@ export function buildHealthView(i: HealthViewInput): { view: HealthView; agg: Ag
   }
   const runs = attachRuns(
     hookConfig,
-    files.flatMap((t) => t.hookRuns),
+    uniqueByKey(files.flatMap((t) => t.hookRuns)),
     since,
   );
   const folders = (i.folders ?? []).map((f) => path.resolve(f));
@@ -48,8 +50,8 @@ export function buildHealthView(i: HealthViewInput): { view: HealthView; agg: Ag
   const servers = mcpHealth({
     entries,
     records: files.flatMap((t) => t.mcp),
-    calls: files.flatMap((t) => t.calls.map((c) => ({ ...c, project: t.meta.project, sessionId: t.meta.sessionId }))),
-    problems: problems(),
+    calls: uniqueByKey(files.flatMap((t) => t.calls.map((c) => ({ ...c, project: t.meta.project, sessionId: t.meta.sessionId })))),
+    problems,
     needsAuthCache: i.needsAuth,
     since,
   });
@@ -67,4 +69,25 @@ export function buildHealthView(i: HealthViewInput): { view: HealthView; agg: Ag
     at: now,
   };
   return { view, agg };
+}
+
+/**
+ * The workspace folder an occurrence happened in, or undefined when that is not certain. Project
+ * folder names are lossy (`/a/b-c` and `/a/b/c` both give `-a-b-c`), so the working folders the
+ * session recorded decide: the folder must hold one of them. Without any, the name must match
+ * exactly one folder.
+ */
+export function folderForProblem(folders: readonly string[], project: string | undefined, cwds: readonly (string | undefined)[]): string | undefined {
+  if (!project) return undefined;
+  const candidates = folders.filter((f) => projectSlug(f) === project);
+  const known = cwds.filter((c): c is string => typeof c === 'string' && path.isAbsolute(c));
+  if (known.length) {
+    const holds = (folder: string, dir: string) => {
+      const rel = path.relative(path.resolve(folder), path.resolve(dir));
+      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+    };
+    const hits = candidates.filter((f) => known.some((c) => holds(f, c)));
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+  return candidates.length === 1 ? candidates[0] : undefined;
 }

@@ -56,15 +56,21 @@ export interface ProblemEvent {
   project: string;
   sessionId?: string;
   agentId?: string;
+  /** The session's working folder when it happened (the record's cwd). */
+  cwd?: string;
   file: string;
   line: number;
+  /** The same record seen again (a resumed or forked session copies earlier records) has the same key. */
+  key?: string;
+  /** exampleId(file, line), computed once when the occurrence is found. */
+  id?: string;
 }
 
 const MAX_NORM = 160;
 
 // ---------------------------------------------------------------- normalization
 
-const URL_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>)]+/gi;
+const URL_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s'"`<>)]{1,2000}/gi;
 const QUOTED_RE = /"(?:[^"\\\n]|\\.){0,300}"|'(?:[^'\\\n]|\\.){0,300}'|`[^`\n]{0,300}`|“[^”\n]{0,300}”/g;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const TOOL_ID_RE = /\b(?:toolu|srvtoolu|msg|req|call)_[A-Za-z0-9]+/g;
@@ -172,7 +178,8 @@ export function classifyToolError(text: string, tool: string | undefined, denial
   const eperm = /^.*\b(?:operation not permitted|EPERM)\b.*$/im.exec(head);
   if (eperm) {
     // An app bundle path may contain spaces ("/Applications/Google Chrome.app"); other paths end at a space.
-    const p = /(\/[^\s:'"]+(?: [^\s:'"/]+)*\.app)\b/.exec(eperm[0])?.[1] ?? /(\/[^\s:'"]+)/.exec(eperm[0])?.[1];
+    const where = eperm[0].slice(0, 600);
+    const p = /(\/[^\s:'"]+(?: [^\s:'"/]+)*\.app)\b/.exec(where)?.[1] ?? /(\/[^\s:'"]+)/.exec(where)?.[1];
     return { kind: 'sandbox', cls: 'not permitted', core: eperm[0].trim().slice(0, 300), path: p };
   }
   const mcp = splitMcpTool(tool);
@@ -239,33 +246,84 @@ export function inputSummary(tool: string | undefined, input: unknown, max = 300
 }
 
 // ---------------------------------------------------------------- allow rules
+//
+// Two tiers. A rule the extension writes itself ("Add allow rule…") must be on a short allowlist:
+// a Bash prefix of a bare command that only reads and prints whatever its arguments, an MCP tool
+// whose name says it only reads, a WebFetch domain, or WebSearch. Any other rule that can be
+// written narrowly is only shown, to copy, with a warning saying what it would allow. Before
+// anything is written, isAllowlistedRule checks the allowlist on its own (it does not go through
+// the derivation below).
 
-/** Commands that are never suggested as an allow rule (they can destroy data, escalate, reach anywhere or run arbitrary code). */
+/**
+ * Bash prefixes added with one click (`Bash(<prefix>:*)`). A prefix rule allows any arguments, so
+ * each of these only reads and prints, whatever follows it. Left out on purpose: `git diff`, `git
+ * log` and `git show` (`--output=<file>` writes a file), `git grep` (`-O<command>` runs a command),
+ * `rg` (`--pre`), `sort` and `uniq` (output files), `xxd` (`-r`), `yq` (`-i`), `file` (`-C`),
+ * `less` (`-o`, shell escapes), `find` (`-exec`, `-delete`), `echo` (used to write files), and npm,
+ * yarn or make targets (they run project code, and npm reads config flags such as
+ * `--script-shell` anywhere on the line). Path-qualified commands (`./ls`) never match.
+ */
+export const ONE_CLICK_BASH: ReadonlySet<string> = new Set([
+  'ls', 'pwd', 'cd', 'cat', 'head', 'tail', 'wc', 'grep', 'jq', 'du', 'df', 'stat', 'which', 'whoami', 'uname',
+  'basename', 'dirname', 'realpath', 'cut', 'tr', 'shasum',
+  'git status', 'git ls-files', 'git rev-parse', 'git blame',
+]);
+
+/** Verbs that start the name of an MCP tool that only reads. */
+const MCP_READ_VERBS = new Set(['get', 'list', 'search', 'read', 'fetch', 'view', 'describe', 'query']);
+/** Words that mean an MCP tool may change something, run something or hand out a secret, anywhere in its name. */
+const MCP_RISKY_WORDS = new Set([
+  'delete', 'del', 'remove', 'rm', 'destroy', 'drop', 'purge', 'wipe', 'erase', 'truncate', 'clear', 'reset', 'revert', 'rollback', 'undo',
+  'run', 'exec', 'execute', 'eval', 'command', 'cmd', 'shell', 'bash', 'script', 'invoke', 'call', 'trigger',
+  'write', 'create', 'update', 'upsert', 'insert', 'put', 'post', 'patch', 'set', 'modify', 'edit', 'change', 'replace', 'rename', 'move', 'copy', 'append', 'add',
+  'push', 'merge', 'commit', 'publish', 'deploy', 'apply', 'release', 'install', 'uninstall', 'upload', 'import', 'send', 'share', 'transfer',
+  'approve', 'reject', 'submit', 'cancel', 'close', 'start', 'stop', 'restart', 'kill', 'terminate', 'archive', 'restore', 'sync', 'grant', 'revoke',
+  'mutate', 'mutation', 'sql', 'login', 'logout', 'auth', 'authorize', 'token', 'tokens', 'secret', 'secrets', 'password', 'passwords', 'credential', 'credentials', 'key', 'keys',
+]);
+
+/** Commands never suggested at all (they delete or overwrite data, escalate, reach any host, or run other programs). */
 const DANGEROUS_COMMANDS = new Set([
-  'rm', 'rmdir', 'unlink', 'shred', 'srm', 'dd', 'mkfs', 'fdisk', 'diskutil', 'format', 'wipefs', 'truncate', 'mv', 'cp', 'ln', 'tee', 'install', 'patch',
+  'rm', 'rmdir', 'unlink', 'shred', 'srm', 'dd', 'mkfs', 'fdisk', 'diskutil', 'format', 'wipefs', 'truncate', 'mv', 'cp', 'ln', 'tee', 'install', 'patch', 'rimraf',
   'sudo', 'su', 'doas', 'chmod', 'chown', 'chgrp', 'chflags', 'kill', 'pkill', 'killall', 'shutdown', 'reboot', 'halt', 'poweroff',
   'launchctl', 'systemctl', 'crontab', 'eval', 'exec', 'xargs', 'env', 'printenv', 'nohup', 'time', 'timeout', 'watch', 'osascript', 'security',
+  'nice', 'ionice', 'renice', 'caffeinate', 'stdbuf', 'unbuffer', 'chronic', 'script', 'strace', 'ltrace', 'dtruss', 'sandbox-exec', 'arch', 'chroot',
+  'flock', 'setsid', 'taskset', 'nsenter', 'unshare', 'fakeroot', 'busybox', 'parallel', 'entr',
   'bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh', 'pwsh', 'powershell', 'cmd', 'source', '.', 'command', 'builtin',
   'ssh', 'scp', 'rsync', 'sftp', 'nc', 'ncat', 'netcat', 'socat', 'telnet', 'curl', 'wget', 'http', 'https', 'find', 'open',
 ]);
-/** Commands that only read: allowed as a whole (`Bash(ls:*)`). Anything else needs a subcommand in its prefix. */
+/** Commands that only read, suggested alone (`Bash(ls:*)`) when written as a bare name. Anything else needs a subcommand in its prefix. */
 const READ_ONLY = new Set([
-  'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'egrep', 'fgrep', 'rg', 'pwd', 'cd', 'echo', 'printf', 'which', 'whoami', 'stat', 'file', 'du', 'df',
-  'less', 'more', 'diff', 'cmp', 'comm', 'cut', 'tr', 'jq', 'yq', 'basename', 'dirname', 'realpath', 'readlink', 'uname',
-  'ps', 'lsof', 'id', 'groups', 'type', 'nproc', 'sw_vers', 'sleep', 'true', 'false', 'test', 'column', 'nl', 'fold', 'od', 'hexdump',
-  'xxd', 'strings', 'md5', 'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'cksum', 'paste', 'join', 'seq', 'tac', 'rev',
+  ...[...ONE_CLICK_BASH].filter((p) => !p.includes(' ')),
+  'egrep', 'fgrep', 'diff', 'cmp', 'comm', 'od', 'hexdump', 'strings', 'nl', 'column', 'fold', 'paste', 'join', 'seq', 'tac', 'rev',
+  'cksum', 'md5', 'md5sum', 'sha1sum', 'sha256sum', 'ps', 'lsof', 'id', 'groups', 'type', 'nproc', 'sw_vers', 'sleep', 'true', 'false', 'test', 'printf',
 ]);
-/** Interpreters: allowed only with the script they run (`node scripts/build.mjs:*`), never bare. */
+/** Interpreters: suggested only with the script they run (`node scripts/build.mjs:*`), never bare. */
 const INTERPRETERS = /^(?:python[0-9.]*|node|nodejs|deno|bun|ruby|perl|php|lua|java|npx|bunx|pnpx|uvx|uv|pipx|go|cargo|dotnet)$/;
-/** Words that make any command too dangerous to allow by prefix. */
-const DANGEROUS_WORDS =
-  /^(?:delete|destroy|drop|purge|remove|rm|rmi|prune|wipe|reset|clean|kill|terminate|uninstall|unpublish|publish|force|--force|--hard|-rf|-fr|--delete|-delete|-exec|-execdir|-ok|--no-verify|merge|push|rebase|revert|deploy|apply|exec|eval|api|checkout|restore|switch|cp|mv|sync|truncate|overwrite)$/i;
+const PACKAGE_RUNNERS = new Set(['npx', 'bunx', 'pnpx', 'uvx', 'pipx']);
+/** Words that run another program or any code (shells, interpreters, `exec`, `x`, `foreach`, …): never anywhere in a prefix. */
+const RUNS_CODE =
+  /^(?:python[0-9.]*|pypy[0-9.]*|node|nodejs|deno|bun|ruby|irb|perl|php|lua|luajit|java|jshell|groovy|scala|kotlin|swift|rscript|osascript|tsx|ts-node|esno|babel-node|npx|bunx|pnpx|uvx|pipx|bash|sh|zsh|fish|dash|ksh|csh|tcsh|pwsh|powershell|cmd|exec|x|dlx|foreach|eval|shell|repl|console|env|xargs|nice|nohup|time|timeout|sudo|command|builtin|source)$/i;
+/** Options that make any command too dangerous to suggest. */
+const DANGEROUS_FLAGS = new Set(['-rf', '-fr', '--no-verify', '-delete', '-exec', '-execdir', '-ok', '-okdir']);
+/**
+ * Parts of words (split on `-`, `_`, `.`, `:`, `=` and `/`) that make a command too dangerous to
+ * suggest: `terminate-instances`, `delete-bucket`, `update-ref`, `--force-with-lease`, `flushall`.
+ */
+const DANGEROUS_PARTS = new Set([
+  'delete', 'destroy', 'drop', 'purge', 'remove', 'rm', 'rmi', 'rmdir', 'prune', 'wipe', 'erase', 'reset', 'clean', 'clear', 'kill', 'terminate',
+  'uninstall', 'unpublish', 'publish', 'force', 'hard', 'merge', 'push', 'rebase', 'revert', 'rollback', 'rollout', 'undo', 'deploy', 'apply',
+  'exec', 'eval', 'api', 'checkout', 'restore', 'switch', 'sync', 'truncate', 'overwrite', 'flushall', 'flushdb', 'expire', 'patch', 'update',
+  'create', 'put', 'set', 'edit', 'replace', 'write', 'upload', 'send', 'post', 'mutate', 'grant', 'revoke', 'scale', 'version', 'rimraf', 'shred',
+  'mount', 'unmount', 'umount', 'attach', 'detach', 'import', 'cp', 'mv', 'move', 'rename',
+]);
 /**
  * Subcommands whose arguments decide what they change (`git branch -D`, `npm install <anything>`,
  * `npm run <any script>`): never the last word of a prefix, only followed by what they act on.
  */
 const OPEN_ENDED = /^(?:install|i|ci|add|update|upgrade|branch|tag|remote|config|stash|run|run-script|x|dlx|start|stop|restart|up|down|set|unset|put|edit|create|login|logout|auth|import|load|send|post|secret|secrets|token|keys)$/i;
 const MAX_PREFIX_WORDS = 3;
+/** Commands longer than this get no rule (a clipped command would give a rule for a cut word). */
+export const MAX_RULE_COMMAND = 2000;
 /** Redirections that only silence or merge output (`2>&1`, `>/dev/null`): ignored. */
 const QUIET_REDIRECT_RE = /(^|\s)(?:\d?>&\d|&>\s*\/dev\/null|\d?>\s*\/dev\/null)(?=\s|$)/g;
 
@@ -307,10 +365,10 @@ export function shellWords(s: string): string[] | undefined {
  * Splits a command line into simple commands on `&&`, `||`, `;` and `|` (outside quotes), after
  * dropping redirections that only silence output. undefined when it uses anything else a prefix
  * rule cannot cover safely: substitutions, variables in quotes, other redirections, background
- * jobs, subshells, several lines.
+ * jobs, subshells, several lines, or more than MAX_RULE_COMMAND characters.
  */
 export function splitCommand(command: string): string[] | undefined {
-  if (!command || command.length > 2000 || /[\n\r]/.test(command.trim())) return undefined;
+  if (!command || command.length > MAX_RULE_COMMAND || /[\n\r]/.test(command.trim())) return undefined;
   const cmd = command.replace(QUIET_REDIRECT_RE, '$1');
   const parts: string[] = [];
   let cur = '';
@@ -366,10 +424,26 @@ const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9_.:@+-]*$/;
 const SUBCOMMAND_WORD = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const SCRIPT_WORD = /^(?:\.{0,2}\/)?[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)*\.(?:py|js|mjs|cjs|ts|mts|rb|pl|php|lua|sh)$/;
 
+/** The allowlisted prefix a simple command starts with (`ls`, `git status`), if any: bare command names only. */
+export function oneClickPrefix(segment: string): string | undefined {
+  const words = shellWords(segment);
+  if (!words?.length) return undefined;
+  if (ONE_CLICK_BASH.has(words[0])) return words[0];
+  if (words.length > 1 && ONE_CLICK_BASH.has(`${words[0]} ${words[1]}`)) return `${words[0]} ${words[1]}`;
+  return undefined;
+}
+
+const dangerousWord = (w: string) => {
+  const l = w.toLowerCase();
+  return DANGEROUS_FLAGS.has(l) || l.split(/[-_.:=/]+/).some((p) => DANGEROUS_PARTS.has(p));
+};
+
 /**
- * The rule prefix of one simple command, or why there is none. Read-only commands get the command
- * alone (`ls`); interpreters need the script they run (`node scripts/build.mjs`); anything else
- * needs at least one subcommand (`npm run build`, `git status`), never the bare command.
+ * The rule prefix of one simple command for a rule to copy (not on the one-click list), or why
+ * there is none. Read-only commands get the command alone (`diff`); interpreters need the script
+ * they run (`node scripts/build.mjs`); anything else needs at least one subcommand (`npm run
+ * build`, `gh pr view`), never the bare command. Commands that can destroy data, escalate, reach
+ * any host or run other code get none, and neither do destructive words anywhere in the command.
  */
 export function commandPrefix(segment: string): { prefix: string } | { reason: string } {
   const words = shellWords(segment);
@@ -377,20 +451,22 @@ export function commandPrefix(segment: string): { prefix: string } | { reason: s
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) return { reason: 'it starts with environment variable assignments' };
   const cmd = words[0];
   const base = cmd.split('/').pop() ?? cmd;
-  if (DANGEROUS_COMMANDS.has(base)) return { reason: `\`${base}\` can delete or overwrite data, change permissions, reach any host or run arbitrary commands` };
-  if (words.some((w) => DANGEROUS_WORDS.test(w))) return { reason: 'it includes a destructive, publishing or arbitrary-code option' };
+  if (DANGEROUS_COMMANDS.has(base)) return { reason: `\`${base}\` can delete or overwrite data, change permissions, reach any host or run other programs` };
+  if (words.some(dangerousWord)) return { reason: 'it includes a destructive, publishing or arbitrary-code word' };
   if (!/^(?:\.{0,2}\/)?[A-Za-z0-9_.@/+-]+$/.test(cmd) || cmd.includes('..')) return { reason: 'the command name has special characters' };
-  if (READ_ONLY.has(base)) return { prefix: cmd };
+  if (READ_ONLY.has(cmd)) return { prefix: cmd };
   const prefix = [cmd];
   if (INTERPRETERS.test(base)) {
     let i = 1;
     // Flags before the script are kept as written (`python3 -I tool.py`).
     while (i < words.length && /^-[A-Za-z]$/.test(words[i]) && prefix.length < 3) prefix.push(words[i++]);
     const next = words[i];
-    if (base === 'npx' || base === 'bunx' || base === 'pnpx' || base === 'uvx' || base === 'pipx') {
+    if (PACKAGE_RUNNERS.has(base)) {
+      if (prefix.length > 1) return { reason: `\`${base}\` options before the package are not suggested` };
       if (!next || !PLAIN_WORD.test(next)) return { reason: `\`${base}\` without a package name would allow any package` };
+      if (RUNS_CODE.test(next.replace(/@.*$/, ''))) return { reason: `\`${base} ${next}\` would run any code` };
     } else if (base === 'go' || base === 'cargo' || base === 'dotnet' || base === 'uv') {
-      if (!next || !/^(?:test|build|vet|fmt|check|clippy|doc|tree|list|lint|lock|version)$/.test(next)) return { reason: `only build, test and read-only subcommands of \`${base}\` are suggested` };
+      if (!next || !/^(?:test|build|vet|fmt|check|clippy|doc|tree|list|lint|lock)$/.test(next)) return { reason: `only build, test and read-only subcommands of \`${base}\` are suggested` };
     } else if (!next || !SCRIPT_WORD.test(next)) return { reason: `\`${base}\` without a script file would allow any code` };
     prefix.push(next);
     return { prefix: prefix.join(' ') };
@@ -400,26 +476,46 @@ export function commandPrefix(segment: string): { prefix: string } | { reason: s
     prefix.push(words[i]);
   }
   if (prefix.length < 2) return { reason: `\`${base}\` alone would allow all of its subcommands, and no subcommand was found` };
+  const runner = prefix.slice(1).find((w) => RUNS_CODE.test(w));
+  if (runner) return { reason: `\`${prefix.join(' ')}\` runs other programs or code (\`${runner}\`)` };
   const last = prefix[prefix.length - 1];
   if (redactText(prefix.join(' ')) !== prefix.join(' ')) return { reason: 'it looks like it contains a secret' };
   if (OPEN_ENDED.test(last)) return { reason: `\`${prefix.join(' ')}\` would allow it with any arguments, and those decide what it changes` };
   return { prefix: prefix.join(' ') };
 }
 
+/** A rule suggestion: one-click (on the allowlist), to copy only (with what it would allow), or none and why. */
+export type RuleSuggestion = { rules: string[]; oneClick: true } | { rules: string[]; oneClick: false; warning: string } | { reason: string };
+
+const code = (s: string) => `\`${s}\``;
+const andList = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
 /** Allow rules for a denied Bash command: one `Bash(<prefix>:*)` per simple command, or why none. */
-export function bashRules(command: string | undefined): { rules: string[] } | { reason: string } {
+export function bashRules(command: string | undefined): RuleSuggestion {
   if (!command || !command.trim()) return { reason: 'the command is not known' };
+  if (command.length > MAX_RULE_COMMAND) return { reason: 'the command is too long to suggest a rule for' };
   const parts = splitCommand(command.trim());
   if (!parts) return { reason: 'it uses substitutions, redirections, background jobs or several lines: write a rule by hand' };
   if (parts.length > 4) return { reason: 'it chains too many commands: write rules by hand' };
   const rules: string[] = [];
+  const unlisted: string[] = [];
   for (const p of parts) {
-    const r = commandPrefix(p);
-    if ('reason' in r) return { reason: parts.length > 1 ? `one of its commands is not suggested: ${r.reason}` : r.reason };
-    const rule = `Bash(${r.prefix}:*)`;
+    let prefix = oneClickPrefix(p);
+    if (!prefix) {
+      const r = commandPrefix(p);
+      if ('reason' in r) return { reason: parts.length > 1 ? `one of its commands is not suggested: ${r.reason}` : r.reason };
+      prefix = r.prefix;
+      if (!unlisted.includes(prefix)) unlisted.push(prefix);
+    }
+    const rule = `Bash(${prefix}:*)`;
     if (!rules.includes(rule)) rules.push(rule);
   }
-  return { rules };
+  if (!unlisted.length) return { rules, oneClick: true };
+  return {
+    rules,
+    oneClick: false,
+    warning: `This would let Claude Code run ${andList(unlisted.map(code))} with any arguments without asking. ${unlisted.length === 1 ? 'It is' : 'They are'} not on the short list of read-only commands the extension adds with one click: check what ${unlisted.length === 1 ? 'it' : 'they'} can change or run, then add the rule yourself if you want it`,
+  };
 }
 
 /** A domain WebFetch may reach: lowercase host names only. */
@@ -427,32 +523,61 @@ const DOMAIN_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-
 /** MCP tool names as rules: the exact tool (never the whole server). */
 const MCP_RULE_RE = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+$/;
 
-/** The allow rule(s) for a denied tool call, or why none is offered. */
-export function suggestRules(tool: string | undefined, e: { command?: string; domain?: string }): { rules: string[] } | { reason: string } {
+/** The words of an MCP tool's own name (after `mcp__<server>__`), split on `_`, `-`, `.` and camelCase, lowercased. */
+export function mcpToolWords(name: string): string[] {
+  const tool = splitMcpTool(name)?.tool ?? '';
+  return tool
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[\s_.-]+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+}
+
+/** An MCP tool whose name says it only reads: it starts with a read verb and has no risky word anywhere. */
+export function isReadOnlyMcpTool(name: string): boolean {
+  if (typeof name !== 'string' || !MCP_RULE_RE.test(name)) return false;
+  const words = mcpToolWords(name);
+  return words.length > 0 && MCP_READ_VERBS.has(words[0]) && !words.some((w) => MCP_RISKY_WORDS.has(w));
+}
+
+/** The allow rule(s) for a denied tool call: one-click, to copy, or why none is offered. */
+export function suggestRules(tool: string | undefined, e: { command?: string; domain?: string }): RuleSuggestion {
   if (!tool) return { reason: 'the tool is not known' };
   if (tool === 'Bash') return bashRules(e.command);
-  if (MCP_RULE_RE.test(tool)) return { rules: [tool] };
-  if (tool === 'WebFetch') return e.domain && DOMAIN_RE.test(e.domain) ? { rules: [`WebFetch(domain:${e.domain})`] } : { reason: 'the URL has no host name' };
-  if (tool === 'WebSearch') return { rules: ['WebSearch'] };
+  if (MCP_RULE_RE.test(tool)) {
+    if (isReadOnlyMcpTool(tool)) return { rules: [tool], oneClick: true };
+    return {
+      rules: [tool],
+      oneClick: false,
+      warning: `This would let Claude Code call ${code(tool)} with any arguments without asking. Its name does not say it only reads, so the extension does not add it with one click: check what the tool can change, then add the rule yourself if you want it`,
+    };
+  }
+  if (tool === 'WebFetch') return e.domain && DOMAIN_RE.test(e.domain) ? { rules: [`WebFetch(domain:${e.domain})`], oneClick: true } : { reason: 'the URL has no host name' };
+  if (tool === 'WebSearch') return { rules: ['WebSearch'], oneClick: true };
   return { reason: `rules for ${tool} depend on paths or arguments: write one by hand` };
 }
 
-/** Rule strings the extension writes: what suggestRules produces, nothing broader. */
-export function isNarrowRule(rule: string): boolean {
-  if (typeof rule !== 'string' || rule.length > 300 || /[\u0000-\u001f]/.test(rule)) return false;
-  if (rule === 'WebSearch' || MCP_RULE_RE.test(rule)) return true;
+/**
+ * Rules the extension may write: on the one-click allowlist, checked here on its own (exact
+ * allowlisted Bash prefixes, read-only MCP tools, a WebFetch domain, WebSearch). Nothing else.
+ */
+export function isAllowlistedRule(rule: string): boolean {
+  if (typeof rule !== 'string' || rule.length > 300 || /[\u0000-\u001f\u007f]/.test(rule)) return false;
+  if (rule === 'WebSearch') return true;
+  if (MCP_RULE_RE.test(rule)) return isReadOnlyMcpTool(rule);
   const web = /^WebFetch\(domain:([^)]+)\)$/.exec(rule);
   if (web) return DOMAIN_RE.test(web[1]);
-  const bash = /^Bash\((.+):\*\)$/.exec(rule);
-  if (!bash) return false;
-  const r = commandPrefix(bash[1]);
-  return 'prefix' in r && r.prefix === bash[1];
+  const bash = /^Bash\(([^():*]+):\*\)$/.exec(rule);
+  return !!bash && ONE_CLICK_BASH.has(bash[1]);
 }
 
 // ---------------------------------------------------------------- grouping
 
 /** Denials worth an allow rule: the auto mode classifier said no (or could not decide). Not you, safety checks, deny rules, hooks, cancels. */
 const RULE_FOR = new Set(['classifier', 'classifier unavailable']);
+/** Claude Code's own record of an auto mode denial (toolDenialKind). A tool's output can quote the denial text; it cannot set this. */
+const AUTO_MODE_DENIALS = new Set(['automode-blocked', 'automode-unavailable']);
 
 export function fixFor(e: ProblemEvent): { fix?: FixSuggestion; noFix?: string } {
   if (e.kind === 'denied') {
@@ -460,8 +585,10 @@ export function fixFor(e: ProblemEvent): { fix?: FixSuggestion; noFix?: string }
     if (e.cls === 'rejected') return { fix: { kind: 'hint', text: 'Rejected at the permission prompt, so no allow rule is suggested. If it should run without asking, add a rule with /permissions in Claude Code.' } };
     if (e.cls === 'rule') return { fix: { kind: 'hint', text: 'A deny rule in a settings file (or managed settings) blocks this call; deny rules win over allow rules. Change the rule there if it is too broad.' } };
     if (!RULE_FOR.has(e.cls)) return {};
+    if (!e.denial || !AUTO_MODE_DENIALS.has(e.denial)) return { noFix: 'Claude Code did not record this call as stopped by auto mode, so no rule is suggested' };
     const r = suggestRules(e.tool, e);
-    return 'rules' in r ? { fix: { kind: 'allowRule', rules: r.rules, tool: e.tool! } } : { noFix: r.reason };
+    if ('reason' in r) return { noFix: r.reason };
+    return r.oneClick ? { fix: { kind: 'allowRule', rules: r.rules, tool: e.tool! } } : { fix: { kind: 'copyRule', rules: r.rules, tool: e.tool!, warning: r.warning } };
   }
   if (e.kind === 'sandbox') {
     if (e.cls === 'network' && e.host) return { fix: { kind: 'sandboxNetwork', host: e.host } };
@@ -478,12 +605,19 @@ export function fixFor(e: ProblemEvent): { fix?: FixSuggestion; noFix?: string }
   return {};
 }
 
+/** Signatures, computed once per occurrence (occurrences do not change once found). */
+const SIGNATURES = new WeakMap<ProblemEvent, string>();
+
 /** The grouping key of an occurrence: kind, tool, class, normalized message, and the fix it gets. */
 export function signatureOf(e: ProblemEvent): string {
+  const known = SIGNATURES.get(e);
+  if (known !== undefined) return known;
   const f = fixFor(e);
-  const fixKey = f.fix?.kind === 'allowRule' ? f.fix.rules.join(' ') : f.fix?.kind === 'sandboxNetwork' ? f.fix.host : '';
+  const fixKey = f.fix?.kind === 'allowRule' || f.fix?.kind === 'copyRule' ? `${f.fix.kind}:${f.fix.rules.join(' ')}` : f.fix?.kind === 'sandboxNetwork' ? f.fix.host : '';
   const tool = e.kind === 'mcp' ? (e.server ?? e.tool ?? '') : e.kind === 'sandbox' || e.kind === 'api' ? '' : (e.tool ?? '');
-  return [e.kind, tool, e.cls, e.norm, fixKey].join('\u0001');
+  const sig = [e.kind, tool, e.cls, e.norm, fixKey].join('\u0001');
+  SIGNATURES.set(e, sig);
+  return sig;
 }
 
 export const shortHash = (s: string, n = 12) => crypto.createHash('sha1').update(s).digest('hex').slice(0, n);
@@ -564,7 +698,25 @@ export function aggregateProblems(events: Iterable<ProblemEvent>, o: AggregateOp
 }
 
 export function toExample(e: ProblemEvent): ProblemExample {
-  return { id: exampleId(e.file, e.line), at: e.at, sessionId: e.sessionId, project: e.project, agentId: e.agentId, input: e.input, message: e.message, line: e.line };
+  return { id: e.id ?? exampleId(e.file, e.line), at: e.at, sessionId: e.sessionId, project: e.project, agentId: e.agentId, input: e.input, message: e.message, line: e.line };
+}
+
+/**
+ * Drops records already seen under the same key: a resumed or forked session copies earlier
+ * records into its own transcript, and a subagent's tool calls also appear in its parent's
+ * progress records.
+ */
+export function uniqueByKey<T extends { key?: string }>(items: Iterable<T>): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const x of items) {
+    if (x.key !== undefined) {
+      if (seen.has(x.key)) continue;
+      seen.add(x.key);
+    }
+    out.push(x);
+  }
+  return out;
 }
 
 /** The configured server name for an MCP tool prefix: an exact prefix match first, then the normalized form. */

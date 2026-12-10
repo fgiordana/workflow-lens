@@ -72,7 +72,7 @@ export function describeServer(cfg: Json): { type: string; target?: string; envN
   let target: string | undefined;
   if (url) target = redactUrl(url.slice(0, 2000));
   else if (typeof cfg.command === 'string') {
-    const args = Array.isArray(cfg.args) ? redactArgs(cfg.args) : [];
+    const args = Array.isArray(cfg.args) ? redactArgs(cfg.args, cfg.command) : [];
     target = [redactText(cfg.command.slice(0, 1000)), ...args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a))].join(' ').slice(0, 2000);
   }
   const envNames = isObj(cfg.env) ? Object.keys(cfg.env).slice(0, 50) : undefined;
@@ -246,14 +246,29 @@ export function mcpHealth(i: McpHealthInput): McpView['servers'] {
     if (a.view.type === '?') Object.assign(a.view, { type: e.type, target: e.target, envNames: e.envNames, headerNames: e.headerNames });
     a.view.scopes.push(e.ref);
   }
-  /** A tool name's server: configured names first, else the name part of the tool. */
+  /**
+   * A tool name's server: configured names first, else the name part of the tool. Remembered per
+   * tool name (sessions list the same tools over and over; new prefixes only go after the ones a
+   * remembered name matched, so the answer would not change).
+   */
+  const toolServer = new Map<string, Acc | undefined>();
   const serverOfTool = (tool: string): Acc | undefined => {
+    if (toolServer.has(tool)) return toolServer.get(tool);
     const parts = splitMcpTool(tool);
-    if (!parts) return undefined;
-    // Server names may contain "__": try the longest known prefix.
-    const rest = tool.slice(5);
-    for (const [prefix, a] of byPrefix) if (rest.startsWith(`${prefix}__`) && rest.length > prefix.length + 2) return a;
-    return acc(parts.server, false);
+    let found: Acc | undefined;
+    if (parts) {
+      // Server names may contain "__": a known prefix first.
+      const rest = tool.slice(5);
+      for (const [prefix, a] of byPrefix) {
+        if (rest.startsWith(`${prefix}__`) && rest.length > prefix.length + 2) {
+          found = a;
+          break;
+        }
+      }
+      found ??= acc(parts.server, false);
+    }
+    toolServer.set(tool, found);
+    return found;
   };
   const seenProject = (a: Acc, cwd: string | undefined, at: number | undefined) => {
     if (!cwd) return;

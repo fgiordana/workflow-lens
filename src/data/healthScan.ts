@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import type { HookRunStatus, ProblemKind } from '../shared/health';
 import { splitMcpTool } from '../shared/health';
 import { SESSION_ID_RE, agentIdOfFile, listSessionDirs, runsDirOf, sessionAgentsDir, sessionIdOfTranscript, RUN_ID_RE } from '../../bridge/claude-layout.mjs';
-import { classifyApiError, classifyToolError, inputSummary, keyLine, normalizeMessage, textOf, type ProblemEvent } from './problems';
+import { MAX_RULE_COMMAND, classifyApiError, classifyToolError, exampleId, inputSummary, keyLine, normalizeMessage, textOf, type ProblemEvent } from './problems';
 import { redactText, redactUrl } from './redact';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -31,6 +31,10 @@ export interface HookRunEvent {
   sessionId?: string;
   file: string;
   line: number;
+  /** The same record seen again (a resumed or forked session copies earlier records) has the same key. */
+  key?: string;
+  /** exampleId(file, line), computed once. */
+  id?: string;
 }
 
 /** What a transcript says about MCP servers at one point (only the parts that mention MCP). */
@@ -55,6 +59,8 @@ export interface McpRecord {
 export interface McpCall {
   tool: string;
   at?: number;
+  /** The tool call's id: the same call in a subagent's transcript and in its parent's progress records is counted once. */
+  key?: string;
 }
 
 export interface FileMeta {
@@ -74,6 +80,8 @@ const MAX_USES = 500;
 const MAX_EVENTS_PER_FILE = 3000;
 const MAX_CALLS_PER_FILE = 5000;
 const MAX_MESSAGE = 1200;
+/** Error text is clipped to this before it is redacted (the message shown is shorter still). */
+const MAX_REDACT_MESSAGE = 2000;
 const MAX_OUTPUT = 800;
 const BLOB_PREFIX = Buffer.from('{"type":"api-request-blob"');
 const USE_NEEDLE = Buffer.from('"type":"tool_use","id":"');
@@ -312,7 +320,7 @@ function indexUse(t: TranscriptState, data: Buffer, pos: number, s: number, end:
     const tail = data.toString('utf8', Math.max(s, end - 400), end);
     const ts = /"timestamp":"([^"]{10,40})"/.exec(tail)?.[1];
     const at = ts ? Date.parse(ts) : NaN;
-    t.calls.push({ tool: name, at: Number.isFinite(at) ? at : undefined });
+    t.calls.push({ tool: name, at: Number.isFinite(at) ? at : undefined, key: id });
   }
 }
 
@@ -341,12 +349,12 @@ function pushBounded<T>(t: TranscriptState, list: T[], item: T) {
   list.push(item);
 }
 
-function problem(t: TranscriptState, line: number, at: number | undefined, p: Omit<ProblemEvent, 'project' | 'sessionId' | 'agentId' | 'file' | 'line' | 'at' | 'norm' | 'message'> & { core: string; text: string }) {
+function problem(t: TranscriptState, line: number, at: number | undefined, p: Omit<ProblemEvent, 'project' | 'sessionId' | 'agentId' | 'file' | 'line' | 'at' | 'norm' | 'message' | 'id'> & { core: string; text: string }) {
   const { core, text, ...rest } = p;
-  const message = clip(redactText(text.slice(0, 20000)).trim(), MAX_MESSAGE);
+  const message = clip(redactText(text, MAX_REDACT_MESSAGE).trim(), MAX_MESSAGE);
   const ev: ProblemEvent = {
     ...rest,
-    norm: normalizeMessage(redactText(core)),
+    norm: normalizeMessage(redactText(core, MAX_REDACT_MESSAGE)),
     message,
     at,
     project: t.meta.project,
@@ -354,6 +362,7 @@ function problem(t: TranscriptState, line: number, at: number | undefined, p: Om
     agentId: t.meta.agentId,
     file: t.file,
     line,
+    id: exampleId(t.file, line),
   };
   pushBounded(t, t.problems, ev);
 }
@@ -370,16 +379,23 @@ const HOOK_FAIL_TYPES: Record<string, HookRunStatus> = {
 function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
   if (!o || typeof o !== 'object') return;
   const at = timeOf(o);
+  // Records copied into a resumed or forked session keep their uuid (and tool calls their id).
+  const uuid = typeof o.uuid === 'string' && o.uuid ? o.uuid.slice(0, 100) : undefined;
+  const key = (part?: string | number) => (uuid ? `r:${uuid}${part !== undefined ? `#${part}` : ''}` : undefined);
+  const cwd = str(o.cwd, 1000);
   if (o.type === 'user' && Array.isArray(o.message?.content)) {
     const denial = typeof o.toolDenialKind === 'string' ? o.toolDenialKind : undefined;
+    let index = -1;
     for (const b of o.message.content) {
+      index++;
       if (!b || b.type !== 'tool_result' || b.is_error !== true) continue;
-      const id = typeof b.tool_use_id === 'string' ? b.tool_use_id : '';
+      const id = typeof b.tool_use_id === 'string' ? b.tool_use_id.slice(0, 100) : '';
       const use = id ? toolUse(t, fd, id) : {};
       const text = textOf(b.content) || (typeof o.toolUseResult === 'string' ? o.toolUseResult : '');
       const c = classifyToolError(text, use.name, denial);
       const input = use.input as Json;
-      const command = use.name === 'Bash' && typeof input?.command === 'string' ? input.command.slice(0, 2000) : undefined;
+      // A command too long for a rule is left out rather than clipped (a clipped one would give a rule for a cut word).
+      const command = use.name === 'Bash' && typeof input?.command === 'string' && input.command.length <= MAX_RULE_COMMAND ? input.command : undefined;
       let domain: string | undefined;
       if (use.name === 'WebFetch' && typeof input?.url === 'string') {
         try {
@@ -404,6 +420,8 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
         path: c.path,
         hookEvent: c.hookEvent,
         denial,
+        cwd,
+        key: id ? `u:${id}` : key(index),
       });
     }
     return;
@@ -412,7 +430,7 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
     const c = classifyApiError(o);
     const e = o.error && typeof o.error === 'object' ? o.error : undefined;
     const text = o.isApiErrorMessage ? textOf(o.message?.content) : [str(e?.formatted) ?? str(e?.message) ?? '', e?.connection?.message ? `(${str(e.connection.message, 300)})` : '', typeof o.retryAttempt === 'number' ? `attempt ${o.retryAttempt}${typeof o.maxRetries === 'number' ? ` of ${o.maxRetries}` : ''}` : ''].filter(Boolean).join(' ');
-    problem(t, line, at, { kind: 'api', cls: c.cls, core: c.core, text });
+    problem(t, line, at, { kind: 'api', cls: c.cls, core: c.core, text, cwd, key: key() });
     return;
   }
   if (o.type === 'system' && o.subtype === 'stop_hook_summary') {
@@ -427,19 +445,21 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
         command: str(h?.command),
         status: bad ? 'failed' : 'ok',
         durationMs: num(h?.durationMs),
-        output: bad && errors.length ? clip(redactText(errors.join('\n')), MAX_OUTPUT) : undefined,
+        output: bad && errors.length ? clip(redactText(errors.join('\n'), MAX_REDACT_MESSAGE), MAX_OUTPUT) : undefined,
         at,
         project: t.meta.project,
         sessionId: t.meta.sessionId,
         file: t.file,
         line,
+        key: key(i),
+        id: exampleId(t.file, line),
       });
     });
-    for (const err of errors.slice(0, 10)) {
-      problem(t, line, at, { kind: 'hook', cls: 'failed', core: keyLine(err as string), text: err as string, hookEvent: event, tool: event });
-    }
+    errors.slice(0, 10).forEach((err: unknown, i: number) => {
+      problem(t, line, at, { kind: 'hook', cls: 'failed', core: keyLine(err as string), text: err as string, hookEvent: event, tool: event, cwd, key: key(`e${i}`) });
+    });
     if (o.preventedContinuation === true) {
-      problem(t, line, at, { kind: 'hook', cls: 'stopped', core: str(o.stopReason, 500) || 'A Stop hook prevented continuation', text: str(o.stopReason) || 'A Stop hook prevented Claude from continuing.', hookEvent: event, tool: event });
+      problem(t, line, at, { kind: 'hook', cls: 'stopped', core: str(o.stopReason, 500) || 'A Stop hook prevented continuation', text: str(o.stopReason) || 'A Stop hook prevented Claude from continuing.', hookEvent: event, tool: event, cwd, key: key('p') });
     }
     return;
   }
@@ -464,7 +484,7 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
     const isMessage = type === 'hook_system_message' || type === 'hook_additional_context';
     const prev = isMessage && !command ? t.hookRuns[t.hookRuns.length - 1] : undefined;
     if (prev && prev.event === event && prev.file === t.file && line - prev.line <= 20 && line >= prev.line) {
-      if (output) prev.output = clip(redactText(prev.output ? `${prev.output}\n${output}` : output), MAX_OUTPUT);
+      if (output) prev.output = clip(redactText(prev.output ? `${prev.output}\n${output}` : output, MAX_REDACT_MESSAGE), MAX_OUTPUT);
     } else {
       pushBounded(t, t.hookRuns, {
         event,
@@ -473,12 +493,14 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
         status,
         exitCode,
         durationMs: num(a.durationMs),
-        output: output ? clip(redactText(output), MAX_OUTPUT) : undefined,
+        output: output ? clip(redactText(output, MAX_REDACT_MESSAGE), MAX_OUTPUT) : undefined,
         at,
         project: t.meta.project,
         sessionId: t.meta.sessionId,
         file: t.file,
         line,
+        key: key(),
+        id: exampleId(t.file, line),
       });
     }
     if (status !== 'ok') {
@@ -492,6 +514,8 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
         hookEvent: event,
         hookCommand: command,
         input: command ? clip(redactText(command), 300) : undefined,
+        cwd,
+        key: key(),
       });
     }
     return;
@@ -501,13 +525,13 @@ function handleRecord(t: TranscriptState, fd: number, o: Json, line: number) {
     const removed = strList(a.removedNames).filter((n) => n.startsWith('mcp__'));
     const failed = (Array.isArray(a.failedMcpServers) ? a.failedMcpServers.slice(0, 100) : [])
       .filter((f: Json) => f && typeof f.name === 'string')
-      .map((f: Json) => ({ name: f.name.slice(0, 200), code: str(f.errorCode, 60), error: f.error !== undefined ? clip(redactText(String(f.error)), 600) : undefined }));
+      .map((f: Json) => ({ name: f.name.slice(0, 200), code: str(f.errorCode, 60), error: f.error !== undefined ? clip(redactText(String(f.error).slice(0, MAX_REDACT_MESSAGE * 2), MAX_REDACT_MESSAGE), 600) : undefined }));
     const needsAuth = strList(a.needsAuthMcpServers, 200);
     const pending = strList(a.pendingMcpServers, 200);
     if (!added.length && !removed.length && !failed.length && !needsAuth.length && !pending.length) return;
     pushBounded(t, t.mcp, { at, project: t.meta.project, sessionId: t.meta.sessionId, cwd: str(o.cwd, 1000), added, removed, failed, needsAuth, pending, file: t.file, line });
     for (const f of failed) {
-      problem(t, line, at, { kind: 'mcp', cls: 'connection failed', core: `${f.code ? `${f.code} ` : ''}${f.error ?? ''}`, text: `${f.name}${f.code ? ` (${f.code})` : ''}: ${f.error ?? 'failed to connect'}`, server: f.name });
+      problem(t, line, at, { kind: 'mcp', cls: 'connection failed', core: `${f.code ? `${f.code} ` : ''}${f.error ?? ''}`, text: `${f.name}${f.code ? ` (${f.code})` : ''}: ${f.error ?? 'failed to connect'}`, server: f.name, cwd, key: key(f.name) });
     }
     return;
   }
@@ -527,8 +551,9 @@ export interface ScannerOptions {
   now?: () => number;
 }
 
-/** How often the folders are listed again (appends to known files are seen on every step). */
+/** How often the folders are listed again while transcripts load, and when idle (appends to known files are seen on every step). */
 const LIST_MS = 5000;
+const LIST_IDLE_MS = 15000;
 
 /** Transcripts of the projects in scope, read incrementally. */
 export class HealthScanner {
@@ -574,7 +599,7 @@ export class HealthScanner {
   /** Lists the transcripts of the projects in scope modified within the range (at most every LIST_MS unless forced). */
   list(force = false): void {
     const now = Date.now();
-    if (!force && now - this.listedAt < LIST_MS) return;
+    if (!force && now - this.listedAt < (this.loading ? LIST_MS : LIST_IDLE_MS)) return;
     this.listedAt = now;
     const since = this.since;
     const seen = new Set<string>();
@@ -606,10 +631,11 @@ export class HealthScanner {
         }
       }
     }
-    // Files that are gone are forgotten; files out of scope keep their state.
+    // Files that are gone or last changed before the range are forgotten (their state is dropped);
+    // files of projects out of scope keep theirs, so switching back is free.
     for (const [f, t] of this.files) {
       if (seen.has(f)) continue;
-      if (!fs.existsSync(f)) {
+      if (t.mtime < since || !fs.existsSync(f)) {
         this.files.delete(f);
         this.generation++;
       } else if (this.inScope(t)) t.mtime = mtimeOf(f);
@@ -619,9 +645,10 @@ export class HealthScanner {
 
   private consider(file: string, meta: FileMeta, since: number, seen: Set<string>) {
     const m = mtimeOf(file);
+    let t = this.files.get(file);
+    if (t) t.mtime = m; // kept current: a file that left the range is forgotten in list()
     if (!m || m < since) return;
     seen.add(file);
-    let t = this.files.get(file);
     if (!t) {
       if (meta.sessionId && !SESSION_ID_RE.test(meta.sessionId)) return;
       t = new TranscriptState(file, meta);
