@@ -6,19 +6,40 @@
 //   <session>/workflows/<runId>.json                     final state, written when a run ends/stops
 //   <session>/subagents/workflows/<runId>/journal.jsonl  live: launched / started / result
 //   <session>/subagents/workflows/<runId>/agent-<id>.jsonl (+ .meta.json)  live transcripts
+// and, per session (see session.ts), the main transcript <session>.jsonl (main-thread cost,
+// background tasks) and the Agent-tool agents in <session>/subagents/agent-<id>.jsonl.
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { AgentDetail, AgentRef, AgentStatus, AgentSummary, PhaseView, RunStatus, RunView } from '../shared/protocol';
+import type {
+  AgentDetail,
+  AgentRef,
+  AgentStatus,
+  AgentSummary,
+  BackgroundTaskView,
+  PhaseView,
+  RunStatus,
+  RunView,
+  SessionView,
+  StandaloneAgentView,
+  TaskStatus,
+} from '../shared/protocol';
 import { addTokens, emptyTokens } from '../shared/protocol';
 import { DEFAULT_PRICES, emptyCost, sumCosts, type PriceTable } from '../shared/pricing';
 import { AgentAccumulator } from './agent';
 import { JsonlTail } from './jsonl';
+import { liveSessions, type LiveSession } from './live';
+import { SessionRecord, type SessionAgent } from './session';
+import { TASK_ID_RE, checkTaskOutputPath, taskView } from './tasks';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const RUN_ID_RE = /^wf_[a-z0-9-]{6,}$/;
+export const SESSION_ID_RE = /^[0-9a-f-]{36}$/;
+export const AGENT_ID_RE = /^[a-z0-9]{6,40}$/;
+export { TASK_ID_RE };
+const WORKFLOW_TASK_RE = /^w[a-z0-9]{6,20}$/;
 /** Journal keys ("v2:<hash>", or an agent id) are only used as map keys; bound them anyway. */
 const AGENT_KEY_RE = /^[^\u0000-\u001f]{1,256}$/;
 
@@ -29,12 +50,20 @@ export function parseAgentRef(x: unknown): AgentRef | undefined {
   if (o.scope === 'run' && typeof o.runId === 'string' && RUN_ID_RE.test(o.runId) && typeof o.agentKey === 'string' && AGENT_KEY_RE.test(o.agentKey)) {
     return { scope: 'run', runId: o.runId, agentKey: o.agentKey };
   }
+  if (o.scope === 'session' && typeof o.sessionId === 'string' && SESSION_ID_RE.test(o.sessionId) && typeof o.agentId === 'string' && AGENT_ID_RE.test(o.agentId)) {
+    return { scope: 'session', sessionId: o.sessionId, agentId: o.agentId };
+  }
   return undefined;
 }
 
 /** Claude Code's project folder name: absolute path with non-alphanumerics replaced by '-'. */
 export const projectSlug = (workspacePath: string) => workspacePath.replace(/[^a-zA-Z0-9]/g, '-');
-export const defaultProjectsDir = () => path.join(os.homedir(), '.claude', 'projects');
+/** Claude Code's config folder: $CLAUDE_CONFIG_DIR when set (absolute), else ~/.claude. */
+export const defaultConfigDir = (env: NodeJS.ProcessEnv = process.env) => {
+  const d = env.CLAUDE_CONFIG_DIR?.trim();
+  return d && path.isAbsolute(d) ? path.normalize(d) : path.join(os.homedir(), '.claude');
+};
+export const defaultProjectsDir = (env: NodeJS.ProcessEnv = process.env) => path.join(defaultConfigDir(env), 'projects');
 
 export interface StoreOptions {
   projectsDir: string;
@@ -45,17 +74,38 @@ export interface StoreOptions {
   historyDays?: number;
   /** Price table for cost estimates (default: DEFAULT_PRICES). */
   pricing?: PriceTable;
+  /** Most recent sessions whose main transcript is tracked (background tasks, agents, cost). Default 40. */
+  maxSessions?: number;
+  /** Claude Code's config dir, for live sessions (default: the parent of projectsDir). */
+  configDir?: string;
+  /** Bytes of transcripts read per refresh; the rest is read on the following ticks. Default 16 MB. */
+  readBudgetBytes?: number;
   now?: () => number;
 }
 
 /** Everything the views need, computed once per refresh generation. */
 export interface StoreSnapshot {
   runs: RunView[];
+  /** Background shell commands and Monitors, running first. */
+  tasks: BackgroundTaskView[];
+  /** Agent-tool agents outside workflows (top level; nested agents are in `children`). */
+  agents: StandaloneAgentView[];
+  sessions: SessionView[];
   generation: number;
 }
 
 /** A cached snapshot is also recomputed after this long, because statuses depend on the clock (stalled). */
 const SNAPSHOT_TTL_MS = 5000;
+/** Live sessions are re-read at most this often. */
+const LIVE_TTL_MS = 10_000;
+/** An unfinished agent of a live session counts as running until it has been silent this long. */
+const AGENT_ACTIVE_MS = 6 * 3600e3;
+const DEFAULT_BUDGET = 16 * 1024 * 1024;
+/** Delay between the ticks that read a large transcript progressively. */
+const LOADING_TICK_MS = 30;
+
+const ENDED: ReadonlySet<AgentStatus> = new Set(['done', 'cached', 'failed', 'stopped']);
+const flattenAgents = <T extends AgentSummary>(list: T[]): T[] => list.flatMap((a) => [a, ...flattenAgents((a.children ?? []) as T[])]);
 
 export interface ScriptMeta {
   name?: string;
@@ -102,6 +152,13 @@ interface RunRecord {
   final?: Json;
   finalPath: string;
   finalMtime: number;
+}
+
+interface SessionCandidate {
+  id: string;
+  project: string;
+  file: string;
+  mtime: number;
 }
 
 /** Extracts name/description/phases from `export const meta = {...}` without evaluating code. */
@@ -173,16 +230,24 @@ interface SnapshotCache {
   value: StoreSnapshot;
   at: number;
   byId: Map<string, RunView>;
+  /** Session agents (standalone and nested) by `<sessionId>/<agentId>`. */
+  agentById: Map<string, StandaloneAgentView>;
+  taskById: Map<string, BackgroundTaskView>;
 }
 
 export class WorkflowStore extends EventEmitter {
   private runs = new Map<string, RunRecord>();
+  private sessions = new Map<string, SessionRecord>();
   private watchers: fs.FSWatcher[] = [];
   private timer?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
   private now: () => number;
   private generation = 0;
   private snap?: SnapshotCache;
+  private live?: { at: number; key: string; sessions: Map<string, LiveSession> };
+  private pendingBytes = false;
+  /** The last refresh read transcript bytes (the progressive-loading ticks continue only while it does). */
+  private readProgress = false;
 
   constructor(private opts: StoreOptions) {
     super();
@@ -205,12 +270,15 @@ export class WorkflowStore extends EventEmitter {
     if (key(prev) === key(next)) {
       if (JSON.stringify(prev.pricing ?? null) === JSON.stringify(next.pricing ?? null)) return false;
       for (const rec of this.runs.values()) for (const a of rec.agents.values()) a.acc.reprice(this.prices);
+      for (const s of this.sessions.values()) s.reprice(this.prices);
       this.generation++;
       this.emit('change');
       return true;
     }
     const running = !!this.timer;
     this.runs.clear();
+    this.sessions.clear();
+    this.live = undefined;
     this.generation++;
     this.stop();
     if (running) this.start();
@@ -222,6 +290,7 @@ export class WorkflowStore extends EventEmitter {
   /** Begin watching. Emits 'change' (debounced) when anything changes. */
   start(pollMs = 3000) {
     this.refresh();
+    if (this.pendingBytes && this.readProgress) this.kick(LOADING_TICK_MS);
     for (const dir of this.projectDirs()) {
       try {
         const w = fs.watch(dir, { recursive: true }, () => this.kick());
@@ -257,10 +326,23 @@ export class WorkflowStore extends EventEmitter {
     this.removeAllListeners();
   }
 
+  /** True while large transcripts are still being read progressively (totals are partial). */
+  get loading(): boolean {
+    return this.pendingBytes;
+  }
+
+  /**
+   * Schedules a refresh. A refresh that is already scheduled is kept (throttle, not debounce),
+   * so a stream of file events cannot postpone it indefinitely.
+   */
   private kick(delay = 250) {
-    if (this.debounce) clearTimeout(this.debounce);
+    if (this.debounce) return;
     this.debounce = setTimeout(() => {
+      this.debounce = undefined;
       if (this.refresh()) this.emit('change');
+      // Big transcripts are read in quick ticks, but only while they advance: a file that
+      // cannot be read further waits for the regular poll.
+      if (this.pendingBytes && this.readProgress) this.kick(LOADING_TICK_MS);
     }, delay);
   }
 
@@ -268,6 +350,7 @@ export class WorkflowStore extends EventEmitter {
   refreshNow(): boolean {
     const changed = this.refresh();
     if (changed) this.emit('change');
+    if (this.pendingBytes && this.readProgress && this.timer) this.kick(LOADING_TICK_MS);
     return changed;
   }
 
@@ -282,9 +365,17 @@ export class WorkflowStore extends EventEmitter {
     let changed = false;
     const cutoff = this.now() - (this.opts.historyDays ?? 7) * 86400e3;
     const seen = new Set<string>();
+    const sessions: SessionCandidate[] = [];
     for (const projectDir of this.projectDirs()) {
       const project = path.basename(projectDir);
       for (const sessionId of listDir(projectDir)) {
+        if (sessionId.endsWith('.jsonl')) {
+          const id = sessionId.slice(0, -'.jsonl'.length);
+          const file = path.join(projectDir, sessionId);
+          const mtime = SESSION_ID_RE.test(id) ? statMtime(file) : 0;
+          if (mtime && (mtime >= cutoff || this.sessions.has(id))) sessions.push({ id, project, file, mtime });
+          continue;
+        }
         const sessionDir = path.join(projectDir, sessionId);
         const wfDir = path.join(sessionDir, 'subagents', 'workflows');
         const finalsDir = path.join(sessionDir, 'workflows');
@@ -313,7 +404,53 @@ export class WorkflowStore extends EventEmitter {
         changed = true;
       }
     }
+    if (this.refreshLive()) changed = true;
+    if (this.refreshSessions(sessions)) changed = true;
     if (changed) this.generation++;
+    return changed;
+  }
+
+  /** Live sessions, re-read at most every LIVE_TTL_MS. Returns true when the set changed. */
+  private refreshLive(): boolean {
+    const t = Date.now();
+    if (this.live && t - this.live.at < LIVE_TTL_MS && t >= this.live.at) return false;
+    const sessions = liveSessions(this.opts.configDir ?? path.dirname(this.opts.projectsDir));
+    const key = [...sessions.keys()].sort().join(',');
+    const changed = !!this.live && this.live.key !== key;
+    this.live = { at: t, key, sessions };
+    return changed;
+  }
+
+  private isLive(sessionId: string): boolean {
+    return !!this.live?.sessions.has(sessionId);
+  }
+
+  /** Tracks the most recent sessions (live ones first) and reads them within the byte budget. */
+  private refreshSessions(cands: SessionCandidate[]): boolean {
+    let changed = false;
+    const max = Math.max(1, Math.floor(this.opts.maxSessions ?? 40));
+    const keep = cands.sort((a, b) => b.mtime - a.mtime).slice(0, max);
+    const ids = new Set(keep.map((c) => c.id));
+    for (const id of [...this.sessions.keys()]) {
+      if (!ids.has(id)) {
+        this.sessions.delete(id);
+        changed = true;
+      }
+    }
+    keep.sort((a, b) => Number(this.isLive(b.id)) - Number(this.isLive(a.id)) || b.mtime - a.mtime);
+    const initial = Math.max(1024, this.opts.readBudgetBytes ?? DEFAULT_BUDGET);
+    const budget = { left: initial };
+    for (const c of keep) {
+      let s = this.sessions.get(c.id);
+      if (!s) {
+        s = new SessionRecord(c.id, c.project, c.file, this.opts.workspaceRoot, this.prices);
+        this.sessions.set(c.id, s);
+        changed = true;
+      }
+      if (s.update(budget)) changed = true;
+    }
+    this.pendingBytes = [...this.sessions.values()].some((s) => s.loading);
+    this.readProgress = budget.left < initial;
     return changed;
   }
 
@@ -561,12 +698,14 @@ export class WorkflowStore extends EventEmitter {
       launchStart ??
       (final && typeof final.startTime === 'number' ? final.startTime : allStarts.length ? Math.min(...allStarts) : rec.journalBirth);
     const launches = Math.max(rec.launches, agents.some((a) => a.cached || a.status === 'stopped') && launchStart ? 2 : 1);
+    const taskId = this.sessions.get(rec.sessionId)?.tracker.workflowTaskOf(rec.runId);
     return {
       runId: rec.runId,
       name: rec.meta.name || (typeof rec.final?.workflowName === 'string' ? rec.final.workflowName : '') || rec.runId,
       description: rec.meta.description || (typeof rec.final?.summary === 'string' ? rec.final.summary : undefined),
       project: rec.project,
       sessionId: rec.sessionId,
+      taskId: taskId && WORKFLOW_TASK_RE.test(taskId) ? taskId : undefined,
       scriptPath: rec.scriptPath ?? (typeof rec.final?.scriptPath === 'string' ? rec.final.scriptPath : undefined),
       runDir: rec.runDir,
       status,
@@ -590,20 +729,213 @@ export class WorkflowStore extends EventEmitter {
     };
   }
 
+  // ------------------------------------------------------------ session agents
+
+  /** An Agent-tool agent's summary; `own` is its status when the records settle it (else undefined). */
+  private sessionAgentView(s: SessionRecord, a: SessionAgent): { view: StandaloneAgentView; own?: AgentStatus } {
+    const meta = a.meta && typeof a.meta === 'object' ? a.meta : {};
+    const acc = a.acc;
+    const note = s.tracker.agentTasks.get(a.agentId);
+    const launch = s.tracker.agentLaunches.get(a.agentId);
+    const str = (v: unknown, n = 300) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined);
+    let own: AgentStatus | undefined;
+    let taskStatus: TaskStatus | undefined;
+    if (note?.status) {
+      taskStatus = note.status === 'completed' || note.status === 'failed' || note.status === 'killed' || note.status === 'stopped' ? note.status : undefined;
+      own = note.status === 'completed' ? 'done' : note.status === 'failed' ? 'failed' : 'stopped';
+    } else if (meta.finished === true) {
+      own = 'done';
+    } else {
+      const ret = (typeof meta.toolUseId === 'string' ? s.tracker.returnedToolUses.get(meta.toolUseId) : undefined) ?? (launch?.returned ? { isError: !!launch.isError, interrupted: false } : undefined);
+      if (ret) own = ret.interrupted ? 'stopped' : ret.isError ? 'failed' : 'done';
+    }
+    const model = acc.model ?? (typeof meta.model === 'string' && meta.model !== 'inherit' ? meta.model : undefined);
+    const parent = typeof meta.parentAgentId === 'string' && AGENT_ID_RE.test(meta.parentAgentId) ? meta.parentAgentId : undefined;
+    const agentType = str(meta.agentType, 120) ?? (meta.isFork === true ? 'fork' : 'agent');
+    const view: StandaloneAgentView = {
+      key: a.agentId,
+      agentId: a.agentId,
+      label: str(meta.description) ?? acc.prompt[0]?.text.split('\n')[0].slice(0, 120) ?? agentType,
+      phase: '',
+      status: own ?? 'running',
+      model,
+      startedAt: acc.firstAt ?? launch?.at,
+      lastActivity: acc.lastAt,
+      toolCalls: acc.toolCalls,
+      tokens: acc.tokens,
+      cost: acc.costEstimate,
+      lastAction: acc.lastAction,
+      cached: false,
+      sessionId: s.sessionId,
+      project: s.project,
+      agentType,
+      builtInType: meta.isBuiltIn === true,
+      fork: meta.isFork === true || agentType === 'fork',
+      background: meta.requestShape === 'background' || !!launch?.async,
+      taskStatus,
+      parentAgentId: parent,
+      spawnDepth: typeof meta.spawnDepth === 'number' && meta.spawnDepth > 0 ? Math.floor(meta.spawnDepth) : parent ? 2 : 1,
+    };
+    return { view, own };
+  }
+
+  /**
+   * Final status of a session agent: what its records say, else its parent's outcome (a nested
+   * agent returns before its parent does), else running while the session is live and the agent
+   * not long silent, else stopped (the session ended under it).
+   */
+  private settle(v: StandaloneAgentView, own: Map<StandaloneAgentView, AgentStatus | undefined>, parent: AgentStatus | undefined, live: boolean, now: number) {
+    let st = own.get(v);
+    if (!st) {
+      if (parent && ENDED.has(parent)) st = parent === 'done' || parent === 'cached' ? 'done' : 'stopped';
+      else if (live && now - (v.lastActivity ?? v.startedAt ?? 0) < AGENT_ACTIVE_MS) st = 'running';
+      else st = 'stopped';
+    }
+    v.status = st;
+    if (ENDED.has(st)) v.endedAt = v.lastActivity ?? v.startedAt;
+    for (const c of (v.children ?? []) as StandaloneAgentView[]) this.settle(c, own, st, live, now);
+  }
+
   /**
    * The current views, cached per refresh generation (the tree, status bar, badge, dashboard
    * and ticker all read it). Treat the result as immutable.
+   *
+   * Every transcript is counted once: workflow agents (and agents nested under them) in their
+   * run; Agent-tool agents (and agents nested under them) in `agents`; background shell
+   * commands and Monitors in `tasks`. A session's total is its main thread + its runs + its agents.
+   * Agents spawned inside a workflow (meta.inWorkflowRun) whose run is not tracked are left out
+   * with that run, never listed as agents outside workflows.
    */
   getSnapshot(): StoreSnapshot {
     const now = this.now();
     if (this.snap && this.snap.value.generation === this.generation && now - this.snap.at < SNAPSHOT_TTL_MS && now >= this.snap.at) return this.snap.value;
     const order: Record<RunStatus, number> = { running: 0, stalled: 1, failed: 2, stopped: 3, completed: 4, unknown: 5 };
+
+    // Workflow agents by session, so their nested agents attach to the run (and are not listed twice).
+    const runAgents = new Map<string, Map<string, RunRecord>>();
+    for (const rec of this.runs.values()) {
+      let m = runAgents.get(rec.sessionId);
+      if (!m) runAgents.set(rec.sessionId, (m = new Map()));
+      for (const c of rec.calls.values()) if (c.agentId) m.set(c.agentId, rec);
+    }
+
+    const agentById = new Map<string, StandaloneAgentView>();
+    const nested = new Map<string, Map<string, StandaloneAgentView[]>>(); // runId -> workflow agentId -> agents
+    const topBySession = new Map<string, StandaloneAgentView[]>();
+    const own = new Map<StandaloneAgentView, AgentStatus | undefined>();
+    for (const s of this.sessions.values()) {
+      const inRuns = runAgents.get(s.sessionId);
+      const views = new Map<string, StandaloneAgentView>();
+      const workflowSpawned = new Set<StandaloneAgentView>();
+      for (const a of s.agents.values()) {
+        if (inRuns?.has(a.agentId)) continue;
+        const r = this.sessionAgentView(s, a);
+        views.set(a.agentId, r.view);
+        own.set(r.view, r.own);
+        if (a.meta?.inWorkflowRun === true) workflowSpawned.add(r.view);
+        agentById.set(`${s.sessionId}/${a.agentId}`, r.view);
+      }
+      const top: StandaloneAgentView[] = [];
+      for (const v of views.values()) {
+        const p = v.parentAgentId;
+        const parent = p ? views.get(p) : undefined;
+        if (parent && !this.cyclic(v, views)) {
+          (parent.children ??= []).push(v);
+          continue;
+        }
+        const run = p ? inRuns?.get(p) : undefined;
+        if (run && p) {
+          let m = nested.get(run.runId);
+          if (!m) nested.set(run.runId, (m = new Map()));
+          m.set(p, [...(m.get(p) ?? []), v]);
+          continue;
+        }
+        // Spawned inside a workflow whose run is not tracked (older than historyDays, pruned,
+        // or its journal does not name the parent yet): it belongs to that run, not to the
+        // agents outside workflows, so it is left out like the rest of the run.
+        if (workflowSpawned.has(v)) continue;
+        top.push(v);
+      }
+      const live = this.isLive(s.sessionId);
+      for (const v of top) this.settle(v, own, undefined, live, now);
+      topBySession.set(s.sessionId, top);
+    }
+
     const runs = [...this.runs.values()]
-      .map((r) => this.view(r))
+      .map((r) => this.attachNested(this.view(r), nested.get(r.runId), own, now))
       .sort((a, b) => order[a.status] - order[b.status] || (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
-    const value: StoreSnapshot = { runs, generation: this.generation };
-    this.snap = { value, at: now, byId: new Map(runs.map((r) => [r.runId, r])) };
+
+    const tasks: BackgroundTaskView[] = [];
+    const sessions: SessionView[] = [];
+    for (const s of this.sessions.values()) {
+      const live = this.isLive(s.sessionId);
+      const mine: BackgroundTaskView[] = [];
+      for (const t of s.tracker.tasks.values()) {
+        const size = s.outputs.get(t.id)?.size;
+        const owner = t.ownerAgentId ? agentById.get(`${s.sessionId}/${t.ownerAgentId}`) : undefined;
+        mine.push(taskView(t, { sessionId: s.sessionId, project: s.project, live, now, outputSize: size !== undefined && size >= 0 ? size : undefined, ownerLabel: owner?.label }));
+      }
+      tasks.push(...mine);
+      const sessionRuns = runs.filter((r) => r.sessionId === s.sessionId && r.project === s.project);
+      const agents = flattenAgents(topBySession.get(s.sessionId) ?? []);
+      const mainCost = s.mainCost.estimate();
+      const last = Math.max(s.lastAt ?? 0, s.fileMtime || 0, ...agents.map((a) => a.lastActivity ?? 0), ...mine.map((t) => t.lastActivity ?? 0));
+      sessions.push({
+        sessionId: s.sessionId,
+        project: s.project,
+        title: s.title,
+        live,
+        lastActivity: last || undefined,
+        mainCost,
+        totalCost: sumCosts([mainCost, ...sessionRuns.map((r) => r.totals.cost), ...agents.map((a) => a.cost)]),
+        runIds: sessionRuns.map((r) => r.runId),
+        agentCount: agents.length,
+        taskCount: mine.length,
+        loading: s.loading || undefined,
+      });
+    }
+    const recent = (a: { status: string; lastActivity?: number; startedAt?: number }, b: typeof a) =>
+      Number(b.status === 'running') - Number(a.status === 'running') || (b.lastActivity ?? b.startedAt ?? 0) - (a.lastActivity ?? a.startedAt ?? 0);
+    tasks.sort(recent);
+    const agents = [...topBySession.values()].flat().sort(recent);
+    sessions.sort((a, b) => Number(b.live) - Number(a.live) || (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
+
+    const value: StoreSnapshot = { runs, tasks, agents, sessions, generation: this.generation };
+    this.snap = {
+      value,
+      at: now,
+      byId: new Map(runs.map((r) => [r.runId, r])),
+      agentById,
+      taskById: new Map(tasks.map((t) => [`${t.sessionId}/${t.id}`, t])),
+    };
     return value;
+  }
+
+  /** True when following v's parents leads back to v. */
+  private cyclic(v: StandaloneAgentView, views: Map<string, StandaloneAgentView>): boolean {
+    const seen = new Set<string>([v.agentId]);
+    for (let p = v.parentAgentId; p; p = views.get(p)?.parentAgentId) {
+      if (seen.has(p)) return true;
+      seen.add(p);
+    }
+    return false;
+  }
+
+  /** Hangs nested agents under their workflow agents; the run's totals include them. */
+  private attachNested(run: RunView, nested: Map<string, StandaloneAgentView[]> | undefined, own: Map<StandaloneAgentView, AgentStatus | undefined>, now: number): RunView {
+    if (!nested?.size) return run;
+    const live = this.isLive(run.sessionId);
+    for (const a of run.agents) {
+      const kids = nested.get(a.agentId);
+      if (!kids?.length) continue;
+      a.children = kids;
+      for (const k of kids) this.settle(k, own, a.status, live, now);
+    }
+    const all = flattenAgents(run.agents);
+    let tokens = emptyTokens();
+    for (const a of all) tokens = addTokens(tokens, a.tokens);
+    run.totals = { ...run.totals, tokens, toolCalls: all.reduce((n, a) => n + a.toolCalls, 0), cost: sumCosts(all.map((a) => a.cost)) };
+    return run;
   }
 
   getRuns(): RunView[] {
@@ -615,8 +947,20 @@ export class WorkflowStore extends EventEmitter {
     return this.snap?.byId.get(runId);
   }
 
+  /** A session agent (standalone or nested) by id. */
+  getSessionAgent(sessionId: string, agentId: string): StandaloneAgentView | undefined {
+    this.getSnapshot();
+    return this.snap?.agentById.get(`${sessionId}/${agentId}`);
+  }
+
+  getTask(sessionId: string, taskId: string): BackgroundTaskView | undefined {
+    this.getSnapshot();
+    return this.snap?.taskById.get(`${sessionId}/${taskId}`);
+  }
+
   /** Full detail of one agent; null when the reference does not resolve. */
   getAgentDetail(ref: AgentRef): AgentDetail | null {
+    if (ref.scope === 'session') return this.sessionAgentDetail(ref.sessionId, ref.agentId);
     const runId = ref.runId;
     const key = ref.agentKey;
     const rec = this.runs.get(runId);
@@ -638,9 +982,39 @@ export class WorkflowStore extends EventEmitter {
     };
   }
 
+  private sessionAgentDetail(sessionId: string, agentId: string): AgentDetail | null {
+    const a = this.sessions.get(sessionId)?.agents.get(agentId);
+    const v = a && this.getSessionAgent(sessionId, agentId);
+    if (!a || !v) return null;
+    const { children: _children, project: _project, builtInType: _b, fork: _f, taskStatus: _t, parentAgentId: _p, spawnDepth: _d, ...summary } = v;
+    return {
+      ...summary,
+      ref: { scope: 'session', sessionId, agentId },
+      transcriptPath: a.file,
+      prompt: a.acc.prompt,
+      activity: a.acc.activity.map((x) => ({ ...x })),
+      activityTotal: a.acc.activityTotal,
+      files: a.acc.getFiles(),
+      images: a.acc.getImages(),
+      // An Agent-tool agent's result is its final message.
+      result: v.status === 'done' && a.acc.lastText ? a.acc.lastText : undefined,
+    };
+  }
+
   /** Transcript file of a resolved agent reference. */
   transcriptFor(ref: AgentRef): string | undefined {
-    return this.paths(ref.runId)?.transcript(ref.agentKey);
+    if (ref.scope === 'run') return this.paths(ref.runId)?.transcript(ref.agentKey);
+    return this.sessions.get(ref.sessionId)?.agents.get(ref.agentId)?.file;
+  }
+
+  /**
+   * The output file of a background task, validated (see checkTaskOutputPath); undefined when
+   * the ids do not resolve or the path is not a plain `<sessionId>/tasks/<taskId>.output` file.
+   */
+  taskOutputPath(sessionId: string, taskId: string): string | undefined {
+    if (!SESSION_ID_RE.test(sessionId) || !TASK_ID_RE.test(taskId)) return undefined;
+    const t = this.sessions.get(sessionId)?.tracker.tasks.get(taskId);
+    return t ? checkTaskOutputPath(t.outputPath, sessionId, taskId) : undefined;
   }
 
   /** Paths for host commands. */

@@ -22,6 +22,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const RUN_RE = /^wf_[a-z0-9-]{6,40}$/;
 const SESSION_RE = /^[A-Za-z0-9-]{8,64}$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9_./ -]+$/;
+const TASK_RE = /^w[a-z0-9]{6,20}$/;
 const ACTIONS = new Set(['stop', 'resume', 'restart']);
 
 const slug = (p) => p.replace(/[^a-zA-Z0-9]/g, '-');
@@ -79,7 +80,10 @@ export function validate(raw, ctx) {
     if (!ctx.exists(p)) return fail('script not found');
     scriptPath = p;
   }
-  return { ok: true, req: { id: r.id, action: r.action, runId: r.runId, name: safeName(r.workflowName), scriptPath } };
+  // The run's background task id (from the session transcript) saves Claude a lookup; anything
+  // that is not a plain workflow task id is dropped, not trusted.
+  const taskId = typeof r.taskId === 'string' && TASK_RE.test(r.taskId) ? r.taskId : '';
+  return { ok: true, req: { id: r.id, action: r.action, runId: r.runId, name: safeName(r.workflowName), scriptPath, taskId } };
 }
 
 /** Fixed-template instruction for Claude (exported for tests). */
@@ -89,7 +93,13 @@ export function instruction(reqs, ackScript) {
   ];
   reqs.forEach((q, i) => {
     const what = `"${q.name}" (run ${q.runId})`;
-    if (q.action === 'stop') lines.push(`${i + 1}. STOP workflow ${what}: call TaskStop with the task ID you launched that run with.`);
+    if (q.action === 'stop') {
+      lines.push(
+        q.taskId
+          ? `${i + 1}. STOP workflow ${what}: call TaskStop with task_id "${q.taskId}" (the task that run was launched as; if that id is unknown to you, use the task ID you launched the run with).`
+          : `${i + 1}. STOP workflow ${what}: call TaskStop with the task ID you launched that run with.`,
+      );
+    }
     if (q.action === 'resume') lines.push(`${i + 1}. RESUME workflow ${what}: if it is still running, stop it first; then call Workflow({scriptPath: "${q.scriptPath}", resumeFromRunId: "${q.runId}"}).`);
     if (q.action === 'restart') lines.push(`${i + 1}. RESTART workflow ${what} from scratch: if it is still running, stop it first; then call Workflow({scriptPath: "${q.scriptPath}"}).`);
     lines.push(`   Then acknowledge: node "${ackScript}" ${q.id} done "<short note>"   (or: failed "<reason>")`);

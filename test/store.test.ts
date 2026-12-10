@@ -141,10 +141,22 @@ test('WorkflowStore: real data of this project parses without throwing', () => {
   if (!fs.existsSync(dir)) return; // not on this machine
   const store = new WorkflowStore({ projectsDir: defaultProjectsDir(), projects: [projectSlug(ws)], workspaceRoot: ws, historyDays: 365 });
   store.refresh();
+  for (let i = 0; i < 500 && store.loading; i++) store.refresh(); // large transcripts load in slices
   const snap = store.getSnapshot();
   for (const r of snap.runs) {
     assert.match(r.runId, /^wf_/);
     assert.ok(r.totals.cost.usd >= 0 && isFinite(r.totals.cost.usd));
     for (const a of r.agents) store.getAgentDetail({ scope: 'run', runId: r.runId, agentKey: a.key });
   }
+  const flat = (l: typeof snap.agents): typeof snap.agents => l.flatMap((a) => [a, ...flat((a.children ?? []) as typeof snap.agents)]);
+  for (const a of flat(snap.agents)) {
+    assert.ok(a.cost.usd >= 0 && isFinite(a.cost.usd));
+    assert.ok(store.getAgentDetail({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId }));
+  }
+  for (const t of snap.tasks) {
+    assert.match(t.id, /^[a-z0-9]{6,20}$/);
+    store.taskOutputPath(t.sessionId, t.id);
+  }
+  for (const s of snap.sessions) assert.ok(s.totalCost.usd >= s.mainCost.usd - 1e-9 && isFinite(s.totalCost.usd));
+  store.dispose();
 });

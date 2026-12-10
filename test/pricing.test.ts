@@ -195,6 +195,7 @@ test('WorkflowStore: run cost is the sum of its agents; pricing changes reprice 
   );
   approx(sumCosts(run.agents.map((a) => a.cost)).usd, run.totals.cost.usd);
   assert.equal(store.getAgentDetail({ scope: 'run', runId, agentKey: 'k0' })!.cost.usd, x.cost.usd);
+  assert.equal(store.getAgentDetail({ scope: 'session', sessionId: '00000000-0000-0000-0000-000000000000', agentId: 'abcdef' }), null);
 
   // Unchanged options: nothing to do. Pricing only: reprice without reloading.
   assert.equal(store.setOptions({ historyDays: 30 }), false);

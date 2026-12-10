@@ -1,5 +1,5 @@
 import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
-import { totalTokens } from '../../shared/protocol';
+import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
 import { ResultView } from '../markdown';
@@ -54,7 +54,7 @@ export function RunPanel(props: {
               label="Est. cost"
               value={fmtCost(r.totals.cost)}
               sub={r.totals.cost?.unpricedTokens ? 'partial' : undefined}
-              title={`${costTitle(r.totals.cost)}\nSum of the run's agents (the main session is not included).`}
+              title={`${costTitle(r.totals.cost)}\nSum of the run's agents, including agents they spawned (the main session is not included).`}
             />
           )}
         </div>
@@ -216,7 +216,15 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
             )}
             {!agents.length && <div class="tl-row pending muted">Not started</div>}
             {agents.map((a) => (
-              <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+              <>
+                <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+                {nestedOf(a).map(({ agent: c, depth }) => {
+                  const k = `${NESTED_KEY_PREFIX}${c.agentId}`;
+                  return (
+                    <AgentRow agent={c} depth={depth} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === k} onClick={() => onSelect(selected === k ? null : k)} />
+                  );
+                })}
+              </>
             ))}
           </div>
         );
@@ -225,8 +233,13 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
   );
 }
 
-function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: number; active: boolean; showCost: boolean; selected: boolean; onClick: () => void }) {
+/** Agents spawned by a workflow agent (and by those), with their nesting depth. */
+const nestedOf = (a: AgentSummary, depth = 1): Array<{ agent: AgentSummary; depth: number }> =>
+  (a.children ?? []).flatMap((c) => [{ agent: c, depth }, ...nestedOf(c, depth + 1)]);
+
+function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span: number; now: number; active: boolean; showCost: boolean; selected: boolean; onClick: () => void }) {
   const { agent: a, t0, span, now } = props;
+  const indent = props.depth ? { paddingLeft: `${Math.min(props.depth, 4) * 14}px` } : undefined;
   const cost = props.showCost && (
     <span class="num" title={costTitle(a.cost)}>
       {fmtCost(a.cost)}
@@ -261,7 +274,8 @@ function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: n
   return (
     <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
       <div class="tl-cols">
-        <span class="tl-label">
+        <span class="tl-label" style={indent} title={props.depth ? 'Spawned by the agent above' : undefined}>
+          {props.depth ? <Icon name="indent" class="muted" /> : null}
           <AgentIcon status={a.status} />
           <span class="ellipsis">{a.label}</span>
         </span>

@@ -1,0 +1,82 @@
+import type { ComponentChildren } from 'preact';
+import type { Section, SessionView } from '../../shared/protocol';
+import type { UiState } from '../vscode';
+import { CostBadge } from './Cost';
+import { Icon } from './common';
+
+const SECTIONS: Array<[Section, string, string]> = [
+  ['runs', 'Workflows', 'type-hierarchy'],
+  ['tasks', 'Tasks', 'terminal'],
+  ['agents', 'Agents', 'organization'],
+];
+
+/** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */
+export function SidebarHead(props: { section: Section; running: Record<Section, number>; total: Record<Section, number>; onSection: (s: Section) => void }) {
+  return (
+    <>
+      <div class="brand">
+        <Icon name="type-hierarchy" class="brand-icon" />
+        <span>Workflow Lens</span>
+      </div>
+      <div class="sections" role="tablist" aria-label="Section">
+        {SECTIONS.map(([id, label, icon]) => (
+          <button
+            role="tab"
+            aria-selected={props.section === id}
+            class={props.section === id ? 'on' : ''}
+            title={`${label}: ${props.total[id]} (${props.running[id]} running)`}
+            onClick={() => props.onSection(id)}
+          >
+            <Icon name={icon} />
+            <span class="section-label">{label}</span>
+            {props.running[id] > 0 && <span class="count live">{props.running[id]}</span>}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Active / Finished / All filter and a search box. */
+export function ListControls(props: { ui: UiState; counts: { active: number; finished: number; all: number }; placeholder: string; onUi: (p: Partial<UiState>) => void }) {
+  const { ui, counts } = props;
+  return (
+    <>
+      <div class="segmented" role="tablist">
+        {(['active', 'finished', 'all'] as const).map((f) => (
+          <button role="tab" aria-selected={ui.filter === f} class={ui.filter === f ? 'on' : ''} onClick={() => props.onUi({ filter: f })}>
+            {f[0].toUpperCase() + f.slice(1)} <span class="count">{counts[f]}</span>
+          </button>
+        ))}
+      </div>
+      <label class="search">
+        <Icon name="search" />
+        <input placeholder={props.placeholder} value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
+      </label>
+    </>
+  );
+}
+
+export const sessionName = (s: Pick<SessionView, 'title' | 'sessionId'> | undefined, sessionId: string) => s?.title || `Session ${sessionId.slice(0, 8)}`;
+
+/** A session heading in a grouped list. */
+export function SessionHead({ session, sessionId, children }: { session?: SessionView; sessionId: string; children?: ComponentChildren }) {
+  return (
+    <div class="group-head" title={`Session ${sessionId}${session?.live ? ' (live)' : ''}`}>
+      <span class={`dot ${session?.live ? 'tone-ok' : 'tone-muted'}`} />
+      <span class="ellipsis">{sessionName(session, sessionId)}</span>
+      <span class="grow" />
+      {children}
+      <CostBadge cost={session?.totalCost} />
+    </div>
+  );
+}
+
+/** Groups items by session (in the sessions' order) when they span more than one. */
+export function bySession<T extends { sessionId: string }>(items: T[], sessions: SessionView[]): Array<{ sessionId: string; session?: SessionView; items: T[] }> | null {
+  const ids = [...new Set(items.map((i) => i.sessionId))];
+  if (ids.length <= 1) return null;
+  const order = new Map(sessions.map((s, i) => [s.sessionId, i]));
+  ids.sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9));
+  return ids.map((sessionId) => ({ sessionId, session: sessions.find((s) => s.sessionId === sessionId), items: items.filter((i) => i.sessionId === sessionId) }));
+}

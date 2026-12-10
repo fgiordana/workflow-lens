@@ -72,6 +72,18 @@ test('stop needs no script path; names are sanitized against injection', () => {
   assert.ok(!/[;&]/.test(r.stderr.split('\n')[1]), 'no shell metacharacters from the name');
 });
 
+test('stop names the run\'s task id when the request carries a valid one', () => {
+  const env = setup();
+  const ok = runHook(env, [req({ action: 'stop', taskId: 'wsf1qu6ce' })]);
+  assert.equal(ok.code, 2);
+  assert.match(ok.stderr, /TaskStop with task_id "wsf1qu6ce"/);
+  const env2 = setup();
+  const bad = runHook(env2, [req({ action: 'stop', taskId: 'w1"; rm -rf ~', id: '44444444-2222-4333-8444-555555555555' })]);
+  assert.equal(bad.code, 2, 'an invalid task id is dropped, the request still goes through');
+  assert.ok(!bad.stderr.includes('rm -rf'));
+  assert.match(bad.stderr, /with the task ID you launched that run with/);
+});
+
 test('rejects bad action, bad runId, stale, foreign script paths, traversal; ignores other sessions', () => {
   const env = setup();
   const ids = (n: number) => `33333333-2222-4333-8444-55555555555${n}`;

@@ -1,8 +1,9 @@
 import type { RunView } from '../../shared/protocol';
 import { fmtDuration, fmtTokens } from '../../shared/format';
 import type { UiState } from '../vscode';
-import { Icon, RUN_STATUS } from './common';
+import { RUN_STATUS } from './common';
 import { CostBadge } from './Cost';
+import { ListControls } from './Sidebar';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -27,29 +28,15 @@ export function RunList(props: { runs: RunView[]; ui: UiState; now: number; onUi
     if (next) props.onSelect(next.runId);
   };
   return (
-    <aside class="sidebar">
-      <div class="brand">
-        <Icon name="type-hierarchy" class="brand-icon" />
-        <span>Workflow Lens</span>
-      </div>
-      <div class="segmented" role="tablist">
-        {(['active', 'finished', 'all'] as const).map((f) => (
-          <button role="tab" aria-selected={ui.filter === f} class={ui.filter === f ? 'on' : ''} onClick={() => props.onUi({ filter: f })}>
-            {f[0].toUpperCase() + f.slice(1)} <span class="count">{counts[f]}</span>
-          </button>
-        ))}
-      </div>
-      <label class="search">
-        <Icon name="search" />
-        <input placeholder="Filter runs" value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
-      </label>
+    <>
+      <ListControls ui={ui} counts={counts} placeholder="Filter runs" onUi={props.onUi} />
       <div class="run-list" tabIndex={0} onKeyDown={onKey} role="listbox">
         {shown.map((r) => (
           <RunCard run={r} now={now} selected={r.runId === ui.runId} onClick={() => props.onSelect(r.runId)} />
         ))}
-        {!shown.length && <div class="muted pad">No runs match.</div>}
+        {!shown.length && <div class="muted pad">{runs.length ? 'No runs match.' : 'No workflow runs yet.'}</div>}
       </div>
-    </aside>
+    </>
   );
 }
 
