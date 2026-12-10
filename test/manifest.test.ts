@@ -51,11 +51,13 @@ test('protocol: the host and the webview use the same message names, in both dir
   assert.ok(toHost.length > 5);
   assert.deepEqual(sorted(all(/case '([A-Za-z]+)':/g, panel)), toHost, 'panel.ts handles every declared message, and only those');
   for (const t of toHost) assert.ok(new RegExp(`type: '${t}'`).test(webview), `the webview sends '${t}'`);
-  // host -> webview: each one is posted by the host and handled by the webview
+  // host -> webview: each one is posted by the host and handled by the webview (a section may
+  // post and listen in its own modules: the Context section's controller and component)
   const toWebview = types('HostToWebview');
+  const host = sources('src/host').map(read).join('\n');
   for (const t of toWebview) {
-    assert.ok(new RegExp(`type: '${t}'`).test(panel), `panel.ts posts '${t}'`);
-    assert.ok(new RegExp(`\\.type === '${t}'`).test(read('src/webview/main.tsx')), `main.tsx handles '${t}'`);
+    assert.ok(new RegExp(`type: '${t}'`).test(host), `the host posts '${t}'`);
+    assert.ok(new RegExp(`\\.type === '${t}'`).test(webview), `the webview handles '${t}'`);
   }
 });
 

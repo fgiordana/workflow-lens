@@ -198,6 +198,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, skills, roots(), sel);
   registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
   registerSkillCommands(ctx, skills, (skill?: SkillRef) => showPanel({ section: 'skills', skill }));
+  ctx.subscriptions.push(vscode.commands.registerCommand('workflowLens.showContext', () => showPanel({ section: 'context' })));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
     if (!arg || typeof arg !== 'object') return undefined;

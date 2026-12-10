@@ -238,6 +238,12 @@
         "command": "workflowLens.uninstallBridge",
         "title": "Uninstall Hook Bridge…",
         "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.showContext",
+        "title": "Show Claude Context (CLAUDE.md, Memory, Settings)",
+        "category": "Workflow Lens",
+        "icon": "$(book)"
       }
     ],
     "menus": {
