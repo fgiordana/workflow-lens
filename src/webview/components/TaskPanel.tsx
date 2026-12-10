@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { AgentRef, BackgroundTaskView, SessionView, TaskEvent } from '../../shared/protocol';
+import type { AgentRef, BackgroundTaskView, ControlRequestState, SessionView, TaskEvent } from '../../shared/protocol';
+import { stopTaskProblem } from '../../shared/remote';
+import { RequestBanner } from './RunPanel';
 import { findMatches, parseAnsi } from '../../shared/ansi';
 import { fmtAgo, fmtBytes, fmtClock, fmtDuration } from '../../shared/format';
 import { useFollow } from '../hooks';
@@ -56,6 +58,8 @@ export function TaskPanel(props: {
   now: number;
   /** Shows an agent's activity (the agent that launched the task). */
   onAgent?: (ref: AgentRef) => void;
+  /** Requests sent from the UI (Stop's are shown for this task). */
+  requests?: ControlRequestState[];
 }) {
   const { task: t, output, session, now } = props;
   const s = TASK_STATUS[t.status];
@@ -66,6 +70,8 @@ export function TaskPanel(props: {
   const mtime = out?.mtime ?? t.outputMtime;
   const lastWrite = mtime !== undefined && t.outputSize !== undefined ? Math.max(0, now - mtime) : undefined;
   const quiet = t.status === 'running' && lastWrite !== undefined && lastWrite > QUIET_MS;
+  const stopProblem = stopTaskProblem(t);
+  const stopReqs = (props.requests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === t.id && q.sessionId === t.sessionId && now - q.updatedAt < 120_000);
   return (
     <section class="run">
       <header class="run-header">
@@ -100,6 +106,16 @@ export function TaskPanel(props: {
           {expiresIn !== undefined && <Stat label="Expires in" value={expiresIn > 0 ? fmtDuration(expiresIn) : 'now'} />}
         </div>
         <div class="actions">
+          {t.status === 'running' && (
+            <button
+              class="btn danger"
+              disabled={!!stopProblem}
+              onClick={() => post({ type: 'stopTask', ...ref })}
+              title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : 'Ask the session that started it to stop it (TaskStop, through the hook bridge); confirms first'}
+            >
+              <Icon name="debug-stop" /> Stop
+            </button>
+          )}
           <button class="btn" disabled={t.outputSize === undefined} onClick={() => post({ type: 'openTaskOutput', ...ref })} title="Open the output file in an editor">
             <Icon name="go-to-file" /> Open output
           </button>
@@ -113,6 +129,9 @@ export function TaskPanel(props: {
             <Icon name="copy" /> <span class="btn-label">Copy command</span>
           </button>
         </div>
+        {stopReqs.map((q) => (
+          <RequestBanner req={q} />
+        ))}
       </header>
       <div class="tab-body task-body">
         <Details task={t} now={now} onAgent={props.onAgent} />

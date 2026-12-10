@@ -267,7 +267,7 @@ test('install: copies the scripts with a manifest, creates the key, merges the l
   const man = JSON.parse(read(path.join(env.dir, MANIFEST)));
   assert.equal(man.name, 'workflow-lens-bridge');
   assert.equal(man.version, '1.0.0');
-  assert.equal(man.protocol, 2);
+  assert.equal(man.protocol, 3);
   assert.match(man.hash, /^[0-9a-f]{64}$/);
   assert.equal((fs.statSync(path.join(env.config, 'workflow-lens')).mode & 0o777).toString(8), '700');
   // the settings: merged, same mode, one backup with the old content (private), no temp files
@@ -427,6 +427,8 @@ test('install: every module the entry points import is installed, and the instal
     workflowName: 'demo',
     scriptPath: script,
     taskId: '',
+    argsFile: '',
+    argsSha: '',
     requestedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + 20_000).toISOString(),
   });
@@ -470,6 +472,11 @@ test('health: off, installed, and outdated when the extension or the installed c
   const m = path.join(env.dir, MANIFEST);
   fs.writeFileSync(m, JSON.stringify({ ...JSON.parse(read(m)), protocol: 1 }));
   assert.equal(folderHealth(v2, env.root).sendable, false);
+  // A protocol 2 copy (before Stop for tasks, saved workflows and args) is outdated, and actions go to the chat.
+  fs.writeFileSync(m, JSON.stringify({ ...JSON.parse(read(m)), protocol: 2 }));
+  const h2 = folderHealth(v2, env.root);
+  assert.deepEqual([h2.state, h2.sendable], ['outdated', false]);
+  assert.match(h2.reason!, /reads request protocol 2, this extension sends 3, so actions open the Claude chat until it is updated/);
 });
 
 test('health: an installation from before claude-layout.mjs is outdated, not broken; updating adds it', () => {

@@ -15,10 +15,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { BridgeInfo, ControlAction, ControlRequestState, RunView } from '../shared/protocol';
+import type { BridgeInfo, ControlRequestState, RunView } from '../shared/protocol';
 import { liveSessions } from '../data/live';
+import { plainNotice } from '../shared/remote';
 import { liveSessionsDir } from '../../bridge/claude-layout.mjs';
-import { BridgeClient } from './bridge';
+import { BridgeClient, type RunAction, type SavedTarget, type TaskTarget } from './bridge';
 import {
   NotInstalledError,
   SettingsError,
@@ -81,8 +82,9 @@ export class ControlClient implements vscode.Disposable {
       },
       fallback: (prompt, reason) => this.openFallback(prompt, reason),
       notify: (level, message) => {
-        if (level === 'warn') void vscode.window.showWarningMessage(`Workflow Lens: ${message}`);
-        else void vscode.window.showInformationMessage(`Workflow Lens: ${message}`);
+        // Run names, task labels and reasons can come from workspace files and transcripts: no links.
+        if (level === 'warn') void vscode.window.showWarningMessage(`Workflow Lens: ${plainNotice(message)}`);
+        else void vscode.window.showInformationMessage(`Workflow Lens: ${plainNotice(message)}`);
       },
       onChange: () => this.emitter.fire(),
     });
@@ -118,8 +120,19 @@ export class ControlClient implements vscode.Disposable {
     return this.core.bridgeInfo();
   }
 
-  async send(run: RunView, action: ControlAction): Promise<void> {
-    await this.core.send(run, action);
+  /** `opts.args`: Restart with these args (JSON text). */
+  async send(run: RunView, action: RunAction, opts?: { args?: string }): Promise<void> {
+    await this.core.send(run, action, opts);
+  }
+
+  /** Asks the session that started a background task or agent to stop it (TaskStop). */
+  async stopTask(t: TaskTarget): Promise<void> {
+    await this.core.stopTask(t);
+  }
+
+  /** Asks an open session of the folder's project to run a saved workflow. */
+  async runSaved(w: SavedTarget, opts?: { args?: string }): Promise<void> {
+    await this.core.runSaved(w, opts);
   }
 
   // ---------------------------------------------------------------- health

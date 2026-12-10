@@ -937,8 +937,14 @@ function checkRef(ref: HookRef, root: string | undefined, current: Stamp | undef
         : m
           ? `the scripts in ${tilde(dir)} were changed after they were installed`
           : `${what} runs scripts from ${tilde(dir)} that differ from this extension's (${current.version})`;
-    // An installed copy that speaks another protocol cannot read the requests at all.
-    out.push({ sev: 'outdated', reason, sendable: sideOnly || !m || m.protocol === PROTOCOL });
+    // An installed copy that speaks another protocol cannot read the requests at all (protocol 2
+    // copies ignore every protocol 3 line, so they cannot stop tasks or pass args either).
+    const otherProtocol = !sideOnly && !!m && m.protocol !== PROTOCOL;
+    out.push({
+      sev: 'outdated',
+      reason: otherProtocol ? `${reason}; it reads request protocol ${m.protocol}, this extension sends ${PROTOCOL}, so actions open the Claude chat until it is updated` : reason,
+      sendable: !otherProtocol,
+    });
   }
   return { problems: out, inert: false };
 }
