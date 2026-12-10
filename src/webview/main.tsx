@@ -227,7 +227,7 @@ function App() {
         skills={skillsU}
         now={clock}
         onSelect={(r) => setUi({ skill: r })}
-        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
         onBack={() => setUi({ skill: null })}
       />
