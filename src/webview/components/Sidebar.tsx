@@ -8,6 +8,7 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['runs', 'Workflows', 'type-hierarchy'],
   ['tasks', 'Tasks', 'terminal'],
   ['agents', 'Agents', 'organization'],
+  ['defs', 'Subagents', 'hubot'],
 ];
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */
@@ -24,7 +25,7 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
             role="tab"
             aria-selected={props.section === id}
             class={props.section === id ? 'on' : ''}
-            title={`${label}: ${props.total[id]} (${props.running[id]} running)`}
+            title={`${label}: ${props.total[id]}${id === 'defs' ? ' definitions' : ''} (${props.running[id]} running)`}
             onClick={() => props.onSection(id)}
           >
             <Icon name={icon} />

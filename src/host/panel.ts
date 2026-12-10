@@ -7,10 +7,12 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentDetail, AgentRef, HostToWebview, Section, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, TaskRef, WebviewToHost } from '../shared/protocol';
 import { SESSION_ID_RE, TASK_ID_RE, parseAgentRef, type WorkflowStore } from '../data/store';
 import { readOutputTail } from '../data/output';
 import type { ControlClient } from './control';
+import { parseDefRef } from '../shared/definitions';
+import type { DefinitionsModel } from './definitions';
 
 export interface PanelSelect {
   section?: Section;
@@ -18,6 +20,7 @@ export interface PanelSelect {
   agentKey?: string;
   ref?: AgentRef;
   task?: TaskRef;
+  def?: DefRef;
 }
 
 /** Validates an untrusted task reference (the caller still resolves it in the store). */
@@ -43,12 +46,13 @@ export class DashboardPanel implements vscode.Disposable {
   private outputTimer?: NodeJS.Timeout;
   private lastDetailJson = '';
   private lastOutput = '';
+  private lastDefsJson = '';
 
-  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, roots: vscode.Uri[], select?: PanelSelect) {
+  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
       DashboardPanel.current.panel.reveal(undefined, false);
     } else {
-      DashboardPanel.current = new DashboardPanel(ctx, store, control, roots);
+      DashboardPanel.current = new DashboardPanel(ctx, store, control, defs, roots);
     }
     if (select) DashboardPanel.current.select(select);
     return DashboardPanel.current;
@@ -58,6 +62,7 @@ export class DashboardPanel implements vscode.Disposable {
     private readonly ctx: vscode.ExtensionContext,
     private readonly store: WorkflowStore,
     private readonly control: ControlClient,
+    private readonly defs: DefinitionsModel,
     roots: vscode.Uri[],
   ) {
     this.panel = vscode.window.createWebviewPanel('workflowLens.dashboard', 'Workflow Lens', vscode.ViewColumn.Active, {
@@ -72,6 +77,7 @@ export class DashboardPanel implements vscode.Disposable {
     store.on('change', this.onStoreChange);
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
+    this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -127,6 +133,16 @@ export class DashboardPanel implements vscode.Disposable {
       showCost,
       now: Date.now(),
     });
+  }
+
+  /** Definitions change rarely (files, plugins, the session listing): sent only when they differ. */
+  private sendDefinitions(force: boolean) {
+    if (!this.ready) return;
+    const defs = this.defs.list();
+    const json = JSON.stringify(defs);
+    if (!force && json === this.lastDefsJson) return;
+    this.lastDefsJson = json;
+    this.post({ type: 'definitions', defs, projectScope: !!this.defs.scope.workspaceRoot });
   }
 
   private sendDetail(force: boolean) {
@@ -218,6 +234,7 @@ export class DashboardPanel implements vscode.Disposable {
       case 'ready':
         this.ready = true;
         this.sendState();
+        this.sendDefinitions(true);
         if (this.pendingSelect) {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
@@ -275,6 +292,18 @@ export class DashboardPanel implements vscode.Disposable {
       case 'copy':
         if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text.slice(0, 200_000));
         break;
+      case 'defAction': {
+        // Only the validated reference goes on; the commands resolve it strictly (by id) in a
+        // fresh scan, warn when it does not resolve, and confirm destructive actions.
+        if (m.action === 'new') void vscode.commands.executeCommand('workflowLens.newAgentDefinition');
+        else if (m.action === 'refresh') void vscode.commands.executeCommand('workflowLens.refreshDefinitions');
+        else if (m.action === 'open' || m.action === 'delete') {
+          const ref = parseDefRef(m);
+          if (ref) void vscode.commands.executeCommand(m.action === 'open' ? 'workflowLens.openAgentDefinition' : 'workflowLens.deleteAgentDefinition', ref);
+          else void vscode.window.showWarningMessage('Workflow Lens: that subagent reference is not valid; nothing was done.');
+        }
+        break;
+      }
     }
   }
 

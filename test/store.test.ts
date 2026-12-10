@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { test } from 'node:test';
 import { AgentAccumulator } from '../src/data/agent';
 import { JsonlTail } from '../src/data/jsonl';
+import { discoverDefinitions } from '../src/data/definitions';
 import { WorkflowStore, defaultProjectsDir, parseScriptMeta, projectSlug } from '../src/data/store';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'wflens-'));
@@ -158,5 +159,12 @@ test('WorkflowStore: real data of this project parses without throwing', () => {
     store.taskOutputPath(t.sessionId, t.id);
   }
   for (const s of snap.sessions) assert.ok(s.totalCost.usd >= s.mainCost.usd - 1e-9 && isFinite(s.totalCost.usd));
+  // Subagent definitions visible from this workspace (read-only discovery).
+  const defs = discoverDefinitions({ workspaceRoot: ws, configDir: path.dirname(defaultProjectsDir()), listing: store.agentListing(projectSlug(ws))?.listing });
+  assert.ok(defs.some((d) => d.source === 'builtin'));
+  for (const d of defs) {
+    assert.ok(d.name && (d.source === 'builtin' || d.fromListingOnly || d.path));
+    assert.equal(d.editable, d.source === 'project' || d.source === 'user');
+  }
   store.dispose();
 });

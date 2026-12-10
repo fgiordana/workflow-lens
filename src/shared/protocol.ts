@@ -243,9 +243,70 @@ export interface BridgeInfo {
   detail?: string;
 }
 
+// ---------------------------------------------------------------- subagent definitions
+
+/**
+ * Where a subagent definition comes from, in Claude Code's precedence order (project wins).
+ * `listed`: a type the latest session offered that has no file and no plugin prefix (a file
+ * removed or renamed since, managed settings, the --agents flag, the SDK).
+ */
+export type DefSource = 'project' | 'user' | 'plugin' | 'builtin' | 'listed';
+
+/** How much the agents of one type ran in the tracked sessions. */
+export interface DefUsage {
+  count: number;
+  running: number;
+  lastAt?: number;
+  cost: CostEstimate;
+}
+
+/** A subagent Claude Code can delegate to: a markdown file with YAML frontmatter, or a built-in type. */
+export interface AgentDefinition {
+  /**
+   * Stable, opaque identity: a hash of the source and the file (or the name, without a file).
+   * Unique in a list; two files may share a name, so actions always address definitions by id.
+   */
+  id: string;
+  /** The name Claude Code uses (`<plugin>:<name>` for plugin agents). */
+  name: string;
+  description?: string;
+  /** sonnet | opus | haiku | inherit | a model id. */
+  model?: string;
+  /** undefined = every tool of the main conversation. */
+  tools?: string[];
+  disallowedTools?: string[];
+  color?: string;
+  source: DefSource;
+  plugin?: string;
+  path?: string;
+  /** The path shown to the user (relative to the workspace, or with ~ for the home folder). */
+  display?: string;
+  /** A project or user file the extension may edit or delete. */
+  editable: boolean;
+  /** A definition with the same name from a higher-precedence source (or an earlier file) wins. */
+  shadowedBy?: DefSource;
+  /** Listed by Claude Code in the latest session, but no definition file was found. */
+  fromListingOnly?: boolean;
+  /** Why Claude Code may not load the file (invalid frontmatter, missing name or description). */
+  parseError?: string;
+  /** Other frontmatter fields (effort, maxTurns, …) as display strings. */
+  settings?: Array<[string, string]>;
+  /** The system prompt (markdown body), clipped. */
+  prompt?: string;
+  promptLength?: number;
+  usage?: DefUsage;
+}
+
+/** A reference to one definition: the host resolves `id` strictly; source and name are for display. */
+export interface DefRef {
+  id: string;
+  source: DefSource;
+  name: string;
+}
+
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs';
 
 export interface TaskRef {
   sessionId: string;
@@ -267,8 +328,13 @@ export type HostToWebview =
   | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
   /** The tail of a background task's output file (ANSI and control characters removed). */
   | { type: 'taskOutput'; sessionId: string; taskId: string; text: string; size: number; truncated: boolean; error?: string }
-  /** Reveal something chosen in the tree: a run (and agent), an agent, or a task. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef };
+  /**
+   * Subagent definitions, sent when they change (usage is computed by the webview from `state`).
+   * `projectScope`: a workspace is open, so project subagents can be created.
+   */
+  | { type: 'definitions'; defs: AgentDefinition[]; projectScope: boolean }
+  /** Reveal something chosen in the tree: a run (and agent), an agent, a task, or a definition. */
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -283,7 +349,10 @@ export type WebviewToHost =
   | { type: 'openTranscript'; ref: AgentRef }
   | { type: 'revealRun'; runId: string }
   | { type: 'openBridgeDocs' }
-  | { type: 'copy'; text: string };
+  | { type: 'copy'; text: string }
+  /** Subagent management; the host re-resolves the definition and asks for confirmation itself. */
+  | { type: 'defAction'; action: 'new' | 'refresh' }
+  | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string };
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

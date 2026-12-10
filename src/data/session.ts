@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import type { PriceTable } from '../shared/pricing';
 import { AgentAccumulator } from './agent';
 import { CostAccumulator, toUsageRecord } from './cost';
+import { applyListingDelta, newListing, type AgentListing } from './definitions';
 import { JsonlTail, type ReadResult } from './jsonl';
 import { BackgroundTaskTracker, checkTaskOutputPath } from './tasks';
 
@@ -29,6 +30,7 @@ export const SESSION_PREFILTER = [
   '"agentId"', // foreground Agent result
   'local_workflow', // Workflow launch
   'ai-title', // conversation title
+  'agent_listing_delta', // the agent types Claude Code offered (subagent definitions)
 ];
 
 const AGENT_FILE_RE = /^agent-([a-z0-9]{6,40})\.(jsonl|meta\.json)$/;
@@ -83,6 +85,8 @@ export class SessionRecord {
   /** Output file sizes of background tasks (validated paths only). */
   readonly outputs = new Map<string, { size: number; mtime: number }>();
   title?: string;
+  /** Agent types Claude Code offered in this session (cumulative agent_listing_delta state). */
+  listing?: AgentListing;
   lastAt?: number;
   fileMtime = 0;
   private fileSize = -1;
@@ -145,6 +149,10 @@ export class SessionRecord {
     if (e.type === 'ai-title' && typeof e.aiTitle === 'string' && e.aiTitle.trim()) {
       this.title = e.aiTitle.trim().slice(0, 200);
       return true;
+    }
+    if (e.type === 'attachment' && e.isSidechain !== true && e.attachment?.type === 'agent_listing_delta') {
+      this.listing ??= newListing();
+      return applyListingDelta(this.listing, e.attachment, isFinite(at) ? at : undefined);
     }
     let changed = false;
     const msg = e.message;

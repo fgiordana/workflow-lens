@@ -1,10 +1,11 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentRef, ControlAction, RunStatus, RunView, TaskRef } from '../shared/protocol';
+import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
 import { fmtCostShort, fmtDuration } from '../shared/format';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
+import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
@@ -44,13 +45,19 @@ export function activate(ctx: vscode.ExtensionContext) {
   const view = vscode.window.createTreeView('workflowLens.runs', { treeDataProvider: tree, showCollapseAll: true });
   const tasksView = vscode.window.createTreeView('workflowLens.tasks', { treeDataProvider: tasksTree, showCollapseAll: true });
   const agentsView = vscode.window.createTreeView('workflowLens.agents', { treeDataProvider: agentsTree, showCollapseAll: true });
+  // Subagent definitions: files are watched by the model; plugins are rescanned when the view shows.
+  const defs = new DefinitionsModel(store, () => definitionsScope(workspaceRoot, projectsDir()));
+  const defsTree = new DefinitionsTree(defs, showCost);
+  const defsView = vscode.window.createTreeView('workflowLens.definitions', { treeDataProvider: defsTree, showCollapseAll: true });
+  defsView.onDidChangeVisibility((e) => e.visible && defs.scan(), null, ctx.subscriptions);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
-  ctx.subscriptions.push(view, tasksView, agentsView, status, control, { dispose: () => store.dispose() });
+  ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, status, control, { dispose: () => store.dispose() });
   const refreshTrees = () => {
     tree.refresh();
     tasksTree.refresh();
     agentsTree.refresh();
+    defsTree.refreshUsage();
   };
 
   const roots = () => [
@@ -149,7 +156,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     );
     return pick?.run;
   };
-  const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, roots(), sel);
+  const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, roots(), sel);
+  registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
     if (!arg || typeof arg !== 'object') return undefined;
@@ -197,6 +205,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('workflowLens.refresh', () => {
       // refreshNow emits 'change' (trees, status bar and the dashboard) when anything changed.
       if (!store.refreshNow()) onChange();
+      defs.scan();
     }),
     vscode.commands.registerCommand('workflowLens.showRun', (node?: Node) => {
       const run = runOf(node);
@@ -243,6 +252,9 @@ export function activate(ctx: vscode.ExtensionContext) {
         // setOptions emits 'change' (onChange and the dashboard) when the views changed;
         // otherwise (showCost, notifications, …) the trees still re-render here.
         if (!store.setOptions(storeOpts())) onChange();
+        if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) defs.reconfigure();
+        else defs.scan();
+        defsTree.refresh();
       }
     }),
   );

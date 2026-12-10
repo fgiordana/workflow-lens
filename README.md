@@ -1,12 +1,13 @@
 # Workflow Lens
 
-A VS Code extension to monitor, inspect and manage Claude Code **workflows**, the multi-agent background runs started by Claude's Workflow tool, together with the **background tasks** and **agents** Claude runs outside workflows.
+A VS Code extension to monitor, inspect and manage Claude Code **workflows**, the multi-agent background runs started by Claude's Workflow tool, together with the **background tasks** and **agents** Claude runs outside workflows and the **subagents** (agent definitions) available to it.
 
 - **Workflows view (activity bar):** runs, then phases, then agents, with live status, elapsed time, progress and estimated cost. Right-click a run for Stop / Resume / Restart, Open script, journal or folder.
 - **Background Tasks view:** shell commands Claude started with `run_in_background` and Monitor watches, with status, exit code, elapsed time and the agent that started them. Click one to open it in the dashboard; the inline button opens its output file.
 - **Agents view:** agents Claude started with the Agent tool that are not part of a workflow (background, foreground and forked), with their type, status, duration and estimated cost. Agents they started in turn are nested under them. Click one to inspect it; the inline button opens its transcript.
+- **Subagents view:** every agent type Claude can delegate to: project (`.claude/agents/`), user (`~/.claude/agents/`), enabled plugins, and the built-ins. Each shows its model, its tools, which definition wins when names collide, and how often that type ran recently and what it cost. Use **+** to create a project or user subagent, the pencil to edit one (plugin files open read-only), and the bin to delete one (moved to the trash).
 - **Status bar:** a live count of running workflows, agents and background tasks (the tooltip lists the ones outside workflows and the estimated cost of active work), plus notifications when a run completes, fails, stops or goes quiet. Each view's badge shows how many of its items are running.
-- **Dashboard**, with a Workflows / Tasks / Agents switcher:
+- **Dashboard**, with a Workflows / Tasks / Agents / Subagents switcher:
   - a filterable run list
   - a run header with stats (elapsed, agents, tool calls, output and total tokens, estimated cost)
   - an agent timeline grouped by phase, with live bars, cached-agent markers and a cost per agent
@@ -19,6 +20,7 @@ A VS Code extension to monitor, inspect and manage Claude Code **workflows**, th
   - images the agent looked at, such as shader renders, as thumbnails
   - a token and cost breakdown, per category and per model
 - **Background task panel:** the command, status and exit code, the agent or session that started it, the latest Monitor event, and a live tail of its output (ANSI colours and terminal redraws stripped), with Open output and Copy command buttons.
+- **Subagents section:** a table of all definitions, and for each one its description, tools, other frontmatter settings, system prompt, usage, estimated cost by model and the recent agents of that type. It has New, Edit and Delete buttons. Click an agent's type in the inspector to jump to its definition.
 - **Sessions overview** (Agents and Tasks sections, when nothing is selected): each recent session with its workflow, agent and task counts, what is active, and the estimated cost of the main conversation and of the session in total.
 - **Management:** Stop / Resume / Restart through the hook bridge (see `bridge/README.md`), falling back to a prefilled Claude chat.
 
@@ -29,10 +31,11 @@ It reads Claude Code's local files:
 - session transcripts and their `subagents/` folders under `~/.claude/projects/<project>/`, for runs, agents and background tasks;
 - `~/.claude/sessions/<pid>.json`, only to learn which sessions are still open (session id, process id and status). A file whose process id now belongs to another user (a reused pid after a crash or reboot) only counts if it was written since the last boot and in the last 24 hours;
 - a task's output file, at the path recorded in the transcript, when you open that task. Only a regular file named `<session>/tasks/<task>.output` is read, symbolic links are not followed, and only the last `workflowLens.taskOutputTailKB` are shown;
+- subagent definitions: `<workspace>/.claude/agents/**/*.md`, `~/.claude/agents/*.md`, and the `agents/` folder of each plugin enabled in `enabledPlugins` (user `settings.json`, then the project's `.claude/settings.json` and `.claude/settings.local.json`). Plugins are located through `~/.claude/plugins/installed_plugins.json`, the plugin cache or the marketplace checkout. All of these are only read.
 
 `~/.claude` stands for Claude Code's config folder: `$CLAUDE_CONFIG_DIR` when that is set, else `~/.claude`; `workflowLens.claudeProjectsDir` moves it (its parent folder is used).
 
-The extension writes nothing under `~/.claude`.
+The extension writes nothing under `~/.claude` except when you ask it to create or delete a user subagent. Creating writes one new file (it never overwrites). Deleting moves the file to the trash, after a confirmation and a check that it is a regular `.md` file inside the agents folder; if the trash is not available, nothing is deleted.
 
 Those formats are internal and can change between Claude Code versions; the parser is defensive and degrades gracefully. Large transcripts are read progressively (at most 16 MB per refresh), so a session with a long history can take a few seconds to fill in after the extension starts. A transcript that cannot be read (permissions, a lock) is retried at the normal poll interval and does not keep the extension busy. Sessions follow the same project scope (`showAllProjects`) and history window (`historyDays`) as runs; the most recent `maxSessions` of them are tracked, open sessions first.
 
@@ -52,6 +55,16 @@ Claude Code does not record every outcome, so some statuses are inferred.
 An agent outside a workflow is **Done** or **Failed** when it reported back, its metadata says it finished, or Claude received its result; **Stopped** when it was interrupted. Without any of those, it takes the outcome of the agent that started it if that one has ended. Otherwise it is **Running** while its session is open and it has been active in the last 6 hours, and **Stopped** after that. Agents started inside a workflow belong to that run; when the run itself is not tracked (older than `historyDays`), they are left out with it rather than listed as agents outside workflows.
 
 A background command is recognised from the structured result of a `Bash` call (`backgroundTaskId`), or, for a call made with `run_in_background` whose result has no structured part, from Claude Code's launch message at the start of the result. Tool output that merely quotes that message (a `grep` over transcripts, an agent's report) is never taken for a launch.
+
+### Subagents
+
+Claude Code loads subagents from several places. When two have the same name, the first of **project > user > plugin > built-in** wins, and so does the first file within one folder. The others are marked *shadowed* and are not used. Plugin subagents are named `<plugin>:<name>`.
+
+The built-in types, and the agent types of managed plugins that have no files on disk, come from the agent listing Claude Code recorded in the workspace's most recent session. A type that the listing names but that has no file is marked *no file*: with a plugin prefix (or listed as a built-in plugin type) it is shown under Plugins; without one it goes to **Listed by the last session**: a file removed or renamed after that session loaded it, or an agent from managed settings, the `--agents` flag or the SDK. A subagent you delete from the extension is not brought back by that stale listing. Without a session, a default list of built-ins is shown.
+
+A definition is flagged *invalid* when its frontmatter cannot be read or lacks `name` or `description`; Claude Code may skip such a file. The frontmatter reader handles the YAML that definitions use: scalars, quoted and block strings, lists and comments. Nested settings such as `hooks` are shown as "(nested settings)". **Usage** counts the agents of each type, outside workflows or nested under workflow agents, in the tracked sessions (`historyDays`, `maxSessions`), and sums their estimated cost.
+
+**New subagent** asks for the scope, a name (lowercase letters, digits and hyphens), a one-line description, which Claude reads to decide when to delegate, and a model (`inherit`, `sonnet`, `opus` or `haiku`). It then opens a template where you write the system prompt. It warns when the new name shadows, or would be shadowed by, another definition. Running Claude Code sessions usually pick up new and deleted definitions on their own; otherwise they do in the next session. **Delete** always acts on the file of the row you clicked, even when several files share a name, and the confirmation shows that file's full path.
 
 ## Cost estimates
 
@@ -80,14 +93,14 @@ Fields are `input`, `output`, `cacheRead`, `cacheWrite5m` and `cacheWrite1h`. A 
 npm install
 npm run build          # dist/extension.js + dist/webview.js
 npm run watch
-npm test               # node:test: parsers, status inference, background tasks, pricing, bridge validation
+npm test               # node:test: parsers, status inference, background tasks, pricing, subagent definitions, bridge validation
 npm run preview:fixture -- <project-dir>  # that project's real runs → preview/fixture.json for preview/index.html
 npm run wf -- --project <project-dir>   # terminal view of a project's runs (-w watch, -v actions, --all)
 npm run package        # → workflow-lens.vsix
 code --install-extension workflow-lens.vsix
 ```
 
-Visual checks: `preview/index.html` renders the real webview bundle with fixture data and VS Code theme variables. Serve the repo root over HTTP (for example `python3 -m http.server`) and open `/preview/index.html`; query parameters such as `?run=<name>&agent=<label>&itab=tokens&theme=light&cost=off` pick the view. `?section=tasks` or `?section=agents` opens the Tasks or Agents section on the Sessions overview, and `?task=<id or description>` or `?sagent=<agent id or label>` selects a background task or an agent outside a workflow.
+Visual checks: `preview/index.html` renders the real webview bundle with fixture data and VS Code theme variables. Serve the repo root over HTTP (for example `python3 -m http.server`) and open `/preview/index.html`; query parameters such as `?run=<name>&agent=<label>&itab=tokens&theme=light&cost=off` pick the view. `?section=tasks` or `?section=agents` opens the Tasks or Agents section on the Sessions overview, and `?task=<id or description>` or `?sagent=<agent id or label>` selects a background task or an agent outside a workflow. `?section=defs` opens the Subagents table and `?def=<name>` selects a subagent.
 
 ## Settings
 
@@ -100,6 +113,6 @@ Visual checks: `preview/index.html` renders the real webview bundle with fixture
 | `workflowLens.taskOutputTailKB` | 64 | How much of the end of a task's output file the dashboard shows, in KB |
 | `workflowLens.bridgeTimeoutSeconds` | 6 | How long to wait for the bridge before falling back to the chat |
 | `workflowLens.notifications` | true | Toasts on completion, failure, stop or stall |
-| `workflowLens.claudeProjectsDir` | `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` | Override the data location; its parent is used as the Claude config folder (open sessions). User or remote settings only: a workspace's `.vscode/settings.json` cannot set it |
+| `workflowLens.claudeProjectsDir` | `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` | Override the data location; its parent is used as the Claude config folder (user subagents, open sessions, plugins). User or remote settings only: a workspace's `.vscode/settings.json` cannot set it |
 | `workflowLens.showCost` | true | Show estimated costs (API list prices) |
 | `workflowLens.pricing` | `{}` | Override or add model prices for the estimate, USD per million tokens (see [Cost estimates](#cost-estimates)) |

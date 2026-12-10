@@ -277,6 +277,38 @@ pre.output { flex: 1 1 0; min-height: 180px; overflow: auto; margin-bottom: 0; }
 .inspector.full .insp-head { padding: 18px 22px 12px; }
 .inspector.full .insp-name { font-size: 18px; }
 
+/* subagent definitions */
+.defs-tools { display: flex; align-items: center; gap: 6px; margin: 0 12px 8px; }
+.defs-tools .btn { flex: 1; justify-content: center; }
+.count-plain { font-variant-numeric: tabular-nums; font-weight: 400; }
+.run-card.dim .run-card-name, tr.dim td { opacity: 0.6; }
+.chip.tone-warn { background: color-mix(in srgb, var(--c-warn) 22%, transparent); color: var(--vscode-foreground); gap: 3px; }
+.chip.tone-warn .codicon { font-size: 11px !important; color: var(--c-warn); }
+.chip-link { border: 0; cursor: pointer; font: inherit; font-size: 11px; }
+.chip-link:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
+.defs-table { margin: 10px 22px 24px; width: calc(100% - 44px); table-layout: fixed; }
+.defs-table th:nth-child(1) { width: 22%; } .defs-table th:nth-child(2) { width: 15%; } .defs-table th:nth-child(3) { width: 9%; }
+.defs-table th:nth-child(4) { width: 14%; } .defs-table th.num { width: 7%; } .defs-table th:last-child { width: 62px; }
+.defs-table tbody tr { cursor: pointer; }
+.defs-table tbody tr:hover { background: var(--hover); }
+.defs-table td .dot { display: inline-block; vertical-align: middle; width: 7px; height: 7px; margin-right: 3px; }
+.defs-table td:nth-child(2) { white-space: nowrap; overflow: hidden; }
+.row-actions { text-align: right; white-space: nowrap; }
+.row-actions .icon-btn { width: 22px; height: 22px; }
+.icon-btn.danger:hover { color: var(--c-err); }
+.def-desc { white-space: pre-wrap; max-height: 9.5em; overflow: auto; }
+.banner.tone-warn { color: var(--c-warn); }
+.def-body { padding: 12px 22px 28px; }
+.def-body > .act-label { margin-top: 14px; }
+.def-body > .act-label:first-child { margin-top: 2px; }
+.def-body .cost-table { max-width: 560px; }
+.settings-table { max-width: 560px; }
+.settings-table td:first-child { width: 35%; color: var(--c-muted); }
+.def-agents { padding: 2px 0; max-width: 760px; }
+.def-agents li { padding: 5px 8px; border-radius: var(--radius); }
+.def-prompt { padding: 4px 0 0; }
+
 /* empty states */
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 48px 24px; color: var(--c-muted); height: 100%; min-height: 160px; }
 .empty-icon { font-size: 30px !important; opacity: 0.7; }
