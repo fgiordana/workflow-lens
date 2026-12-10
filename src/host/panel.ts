@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import { attachHealth, onHealthMessage } from './health';
 import type { SessionsHub } from './sessions';
 import { ContextController } from './context';
 import type { LibraryModel } from './library';
@@ -118,6 +119,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
+    this.disposables.push(attachHealth(this.panel, (view) => this.post({ type: 'health', view })));
     const library = DashboardPanel.library;
     if (library) {
       this.disposables.push(library.onDidChange(() => this.sendLibrary(false)), { dispose: () => library.setVisible(false) });
@@ -558,6 +560,11 @@ export class DashboardPanel implements vscode.Disposable {
       case 'sessionAction':
         // The hub validates these fields itself and re-resolves sessions by id.
         DashboardPanel.sessions?.handle(m);
+        break;
+      case 'healthView':
+      case 'healthAction':
+        // Validated and resolved by the Health model (src/host/health.ts).
+        onHealthMessage(m);
         break;
       case 'contextView':
       case 'contextAction':

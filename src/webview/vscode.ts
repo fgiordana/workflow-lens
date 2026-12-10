@@ -1,4 +1,5 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { HealthUi } from '../shared/health';
 import type { CodeUi } from '../shared/code';
 
 interface VsApi {
@@ -41,6 +42,8 @@ export interface UiState {
   /** Spend section: the range in days, and the chart shown as a table. */
   spendRange?: 7 | 30 | 90;
   spendTable?: boolean;
+  /** Health section: tab, scope and selections (validated with healthUiOf when read). */
+  health?: HealthUi;
   /** Context section: folder, tab and selection (checked again when read). */
   context?: import('./components/Context').ContextUi;
   /** Workflows section: the run list or the Library, and the Library's selected workflow name. */
@@ -52,7 +55,7 @@ export interface UiState {
   code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'context', 'code'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'context', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {

@@ -507,6 +507,32 @@ ol.events { flex: none; }
 body.vscode-high-contrast .spend-seg, body.vscode-high-contrast .budget-fill, body.vscode-high-contrast .ctx-fill { outline: 1px solid var(--vscode-contrastBorder); }
 .actions .segmented { margin: 0; }
 
+/* Block 2: Health (Problems / Hooks / MCP) */
+.sections .count.live.alert { background: var(--c-warn); }
+.health-pad { padding: 12px 22px 28px; }
+.health-pad > .run-desc:first-child { margin-top: 2px; }
+.health-h2 { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.health-title { white-space: pre-wrap; overflow-wrap: anywhere; max-width: none; }
+.health-table { margin: 6px 0 14px; table-layout: fixed; }
+.health-table tbody tr { cursor: pointer; }
+.health-table tbody tr:hover { background: var(--hover); }
+.health-table th.num { width: 9%; }
+.health-table th:first-child { width: 42%; }
+.health-table td .codicon { vertical-align: middle; }
+.health-fix { margin: 10px 0 6px; padding: 8px 14px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--subtle); max-width: 900px; }
+.health-fix p { margin: 6px 0; line-height: 1.5; }
+.health-fix .act-label { margin-top: 2px; }
+.health-fix pre { max-height: 140px; }
+.health-note { font-size: 11.5px; }
+.health-examples { list-style: none; margin: 4px 0 0; padding: 0; max-width: 1100px; }
+.health-example { border-left: 2px solid var(--border); padding: 2px 0 4px 10px; margin: 0 0 12px; }
+.health-example-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+.health-example pre { max-height: 220px; margin: 4px 0; }
+.health-example .pill { font-size: 11px; padding: 0 7px 0 5px; }
+.health-scopes { list-style: none; margin: 0; padding: 0; }
+.health-scopes li { margin: 0 0 3px; }
+.health .facts dd pre { margin: 0 0 4px; max-height: 160px; }
+
 /* Block 3: Context (instruction files, memory, effective settings) */
 .ctx-folder { display: flex; align-items: center; gap: 6px; margin: 0 12px 8px; color: var(--c-muted); }
 .ctx-folder select { flex: 1; min-width: 0; padding: 3px 6px; border-radius: var(--radius); font: inherit; font-size: 12px;

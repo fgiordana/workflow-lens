@@ -446,7 +446,7 @@ const C = fs.constants;
 class Changed extends Error {}
 
 /** Writes through a temp file in the same folder and a rename. `check` runs just before the rename. */
-function writeAtomic(file: string, data: string | Buffer, mode?: number, check?: () => void) {
+export function writeAtomic(file: string, data: string | Buffer, mode?: number, check?: () => void) {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   const fd = fs.openSync(tmp, C.O_WRONLY | C.O_CREAT | C.O_EXCL | (C.O_NOFOLLOW ?? 0), mode ?? 0o644);
   try {
@@ -485,7 +485,7 @@ function ensureLens(configDir: string): string {
 }
 
 /** Saves the previous content of a settings file; keeps the latest KEEP_BACKUPS per file. */
-function writeBackup(configDir: string, file: string, raw: string): string {
+export function writeBackup(configDir: string, file: string, raw: string): string {
   const dir = safeDir(ensureLens(configDir), ['backups'], true);
   const prefix = `${path.basename(file)}.${sha256(path.resolve(file)).slice(0, 8)}.`;
   const name = `${prefix}${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;

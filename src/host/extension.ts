@@ -11,6 +11,7 @@ import { CodeController, registerCodeCommands } from './code';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
+import { HealthModel, setHealthModel } from './health';
 import { SessionsHub } from './sessions';
 import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
@@ -222,6 +223,10 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('workflowLens.showSessions', () => showPanel({ section: 'sessions' })),
     vscode.commands.registerCommand('workflowLens.showSpend', () => showPanel({ section: 'spend' })),
   );
+  // Health (Problems / Hooks / MCP): transcripts are scanned only while the dashboard shows the section.
+  const health = new HealthModel({ projectsDir, configDir: () => path.dirname(projectsDir()), folders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) });
+  setHealthModel(health);
+  ctx.subscriptions.push(health, { dispose: () => setHealthModel(undefined) }, vscode.commands.registerCommand('workflowLens.showHealth', () => showPanel({ section: 'health' })));
   ctx.subscriptions.push(vscode.commands.registerCommand('workflowLens.showContext', () => showPanel({ section: 'context' })));
   // Block 5: the Library (scanned only while the dashboard shows it), Stop for tasks and agents, comparing runs.
   const library = new LibraryModel(store, () => path.dirname(projectsDir()), projectsDir);

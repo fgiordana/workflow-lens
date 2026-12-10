@@ -15,15 +15,17 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['skills', 'Skills', 'mortar-board'],
   ['sessions', 'Sessions', 'comment-discussion'],
   ['spend', 'Spend', 'graph'],
+  ['health', 'Health', 'pulse'],
   ['context', 'Context', 'book'],
   ['code', 'Code', 'git-pull-request'],
 ];
-const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions', code: ' pull requests' };
+const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions', health: ' kinds of problems', code: ' pull requests' };
 /** The tooltip of a section tab: its total and its badge's meaning. */
 function sectionTitle(id: Section, label: string, total: number, running: number): string {
   if (id === 'spend') return 'Spend: estimated cost across all projects, and budgets';
   if (id === 'context') return 'Context: CLAUDE.md files, memory and effective settings';
   if (id === 'sessions') return `${label}: ${total}${TOTAL_SUFFIX[id]} in all projects (${running} waiting for you)`;
+  if (id === 'health') return `${label}: ${total}${TOTAL_SUFFIX[id]} (${running} problems in the last 24 hours)`;
   return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' || id === 'code' ? '' : ` (${running} running)`}`;
 }
 
@@ -47,8 +49,8 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
             <Icon name={icon} />
             <span class="section-label">{label}</span>
             {props.running[id] > 0 && (
-              // Sessions: the badge counts sessions waiting for you (not running ones).
-              <span class={`count ${id === 'sessions' ? 'waiting' : 'live'}`}>
+              // Sessions: the badge counts sessions waiting for you (not running ones); Health: recent problems.
+              <span class={`count ${id === 'sessions' ? 'waiting' : id === 'health' ? 'live alert' : 'live'}`}>
                 {props.running[id]}
                 {id === 'sessions' && <span class="sr-only"> waiting</span>}
               </span>

@@ -34,6 +34,8 @@ import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
 import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
+import { HealthList, HealthMain, healthUi } from './components/Health';
+import { healthBadgeCount, type HealthView } from '../shared/health';
 import { ContextList, ContextMain } from './components/Context';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
@@ -67,6 +69,7 @@ function App() {
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
   const [projectScope, setProjectScope] = useState(false);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
+  const [health, setHealth] = useState<HealthView | null>(null);
   const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
@@ -119,6 +122,8 @@ function App() {
       } else if (m.type === 'skills') {
         setSkills(Array.isArray(m.skills) ? m.skills : []);
         setProjectScope(!!m.projectScope);
+      } else if (m.type === 'health') {
+        setHealth(m.view ?? null);
       } else if (m.type === 'select') {
         const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : m.def ? 'defs' : m.skill ? 'skills' : 'runs');
         if (section === 'defs') setUi({ section, def: m.def ?? null });
@@ -199,10 +204,15 @@ function App() {
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
       else if (ui.section === 'skills' && ui.skill) setUi({ skill: null });
       else if (ui.section === 'sessions' && ui.liveSession) setUi({ liveSession: null });
+      else if (ui.section === 'health') {
+        const h = healthUi(ui);
+        const key = h.tab === 'problems' ? 'problem' : h.tab === 'hooks' ? 'hook' : 'server';
+        if (h[key]) setUi({ health: { ...h, [key]: null } });
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.compare, ui.runsView, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.health, ui.compare, ui.runsView, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
@@ -225,6 +235,7 @@ function App() {
     // The Sessions badge counts sessions waiting for you.
     sessions: liveView?.waitingCount ?? 0,
     spend: 0,
+    health: healthBadgeCount(health),
     context: 0,
     code: 0,
   };
@@ -236,6 +247,7 @@ function App() {
     skills: skills.length,
     sessions: liveView?.live.length ?? 0,
     spend: 0,
+    health: health?.totals.groups ?? 0,
     context: 0,
     code: codeTotal(code),
   };
@@ -366,6 +378,9 @@ function App() {
         onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
       />
     );
+  } else if (ui.section === 'health') {
+    list = <HealthList view={health} ui={ui} onUi={setUi} now={clock} />;
+    main = <HealthMain view={health} ui={ui} onUi={setUi} now={clock} />;
   } else if (ui.section === 'context') {
     list = <ContextList ui={ui} onUi={setUi} />;
     main = <ContextMain ui={ui} onUi={setUi} />;

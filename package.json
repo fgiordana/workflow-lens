@@ -258,6 +258,12 @@
         "icon": "$(graph)"
       },
       {
+        "command": "workflowLens.showHealth",
+        "title": "Show Health (Problems, Hooks, MCP)",
+        "category": "Workflow Lens",
+        "icon": "$(pulse)"
+      },
+      {
         "command": "workflowLens.showContext",
         "title": "Show Claude Context (CLAUDE.md, Memory, Settings)",
         "category": "Workflow Lens",

@@ -643,7 +643,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'context' | 'code';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health' | 'context' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -696,6 +696,8 @@ export type HostToWebview =
   | { type: 'spend'; view: import('./spend').SpendView }
   /** Show a session in the Sessions section (from the status bar item, a notification or the quick pick). */
   | { type: 'selectSession'; sessionId: string }
+  /** The Health section (Problems / Hooks / MCP), sent while it is shown and when it changes. */
+  | { type: 'health'; view: import('./health').HealthView }
   /** Context section: instruction / memory files or effective settings of the chosen folder, while the section is open. */
   | { type: 'context'; view: import('./context').ContextView }
   /** The selected context file's content (the reply to contextView's `selected`, sent again when it changes). */
@@ -744,6 +746,10 @@ export type WebviewToHost =
   | { type: 'watchSpend'; range: 7 | 30 | 90 | null }
   /** A session action; the host re-resolves the session by id (and confirms resuming). */
   | { type: 'sessionAction'; action: import('./sessions').SessionAction; sessionId: string }
+  /** The Health section opened (with its scope), changed scope, or closed (visible: false); the host scans only while it is shown. */
+  | { type: 'healthView'; visible: boolean; days?: number; allProjects?: boolean }
+  /** A Health action; ids are the host's own (it resolves them, asks where and confirms settings edits). */
+  | ({ type: 'healthAction' } & import('./health').HealthAction)
   /** The Context section is shown (or hidden): which folder, tab and file it needs. The host computes only that. */
   | { type: 'contextView'; visible: boolean; folder: string | null; tab: import('./context').ContextTab; selected: string | null }
   /** Context actions; the host re-resolves every id and path from its own scan and confirms deletes itself. */
