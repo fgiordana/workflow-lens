@@ -13,8 +13,9 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['agents', 'Agents', 'organization'],
   ['defs', 'Subagents', 'hubot'],
   ['skills', 'Skills', 'mortar-board'],
+  ['code', 'Code', 'git-pull-request'],
 ];
-const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills' };
+const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', code: ' pull requests' };
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */
 export function SidebarHead(props: { section: Section; running: Record<Section, number>; total: Record<Section, number>; onSection: (s: Section) => void }) {
@@ -30,7 +31,7 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
             role="tab"
             aria-selected={props.section === id}
             class={props.section === id ? 'on' : ''}
-            title={`${label}: ${props.total[id]}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${props.running[id]} running)`}`}
+            title={`${label}: ${props.total[id]}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' || id === 'code' ? '' : ` (${props.running[id]} running)`}`}
             onClick={() => props.onSection(id)}
           >
             <Icon name={icon} />

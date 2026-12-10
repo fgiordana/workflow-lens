@@ -1,5 +1,6 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
@@ -631,7 +632,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -677,7 +678,9 @@ export type HostToWebview =
   /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
+  | ({ type: 'code' } & CodeUpdate);
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -707,7 +710,9 @@ export type WebviewToHost =
   | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
-  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
+  | ({ type: 'code' } & CodeRequest);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

@@ -33,11 +33,11 @@ test('package.json: every declared command is registered, and every command used
   // settings the code reads are declared
   const settings = Object.keys(pkg.contributes.configuration.properties).map((k) => k.replace(/^workflowLens\./, ''));
   const data = [...sources('src/data'), ...sources('src/host')].map(read).join('\n');
-  for (const k of all(/get<[^>]+>\('([A-Za-z]+)'/g, data)) assert.ok(settings.includes(k), `setting ${k}`);
+  for (const k of all(/get<[^>]+>\('([A-Za-z.]+)'/g, data)) assert.ok(settings.includes(k), `setting ${k}`);
   // and the README's settings table lists exactly them
   const readme = read('README.md');
   const table = readme.slice(readme.indexOf('## Settings'));
-  assert.deepEqual(sorted(all(/^\| `workflowLens\.([A-Za-z]+)` \|/gm, table)), sorted(settings));
+  assert.deepEqual(sorted(all(/^\| `workflowLens\.([A-Za-z.]+)` \|/gm, table)), sorted(settings));
 });
 
 test('protocol: the host and the webview use the same message names, in both directions', () => {

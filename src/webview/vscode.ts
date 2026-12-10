@@ -1,4 +1,5 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { CodeUi } from '../shared/code';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -33,9 +34,11 @@ export interface UiState {
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens' | 'requests';
   /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
   sidebarWidth?: number;
+  /** Code section: the tab and what is selected in it. */
+  code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {
@@ -48,6 +51,7 @@ export const loadUiState = (): UiState => {
   };
   if (!SECTIONS.includes(s.section)) s.section = 'runs';
   if (typeof s.sidebarWidth !== 'number' || !Number.isFinite(s.sidebarWidth) || s.sidebarWidth <= 0) delete s.sidebarWidth;
+  if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
   return s;
 };
 export const saveUiState = (s: UiState) => api.setState(s);
