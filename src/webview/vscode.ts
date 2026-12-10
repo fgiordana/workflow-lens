@@ -44,6 +44,8 @@ export interface UiState {
   spendTable?: boolean;
   /** Health section: tab, scope and selections (validated with healthUiOf when read). */
   health?: HealthUi;
+  /** Context section: folder, tab and selection (checked again when read). */
+  context?: import('./components/Context').ContextUi;
   /** Workflows section: the run list or the Library, and the Library's selected workflow name. */
   runsView?: 'runs' | 'library';
   libraryName?: string | null;
@@ -53,7 +55,7 @@ export interface UiState {
   code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'code'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'context', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {

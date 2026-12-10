@@ -643,7 +643,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health' | 'code';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health' | 'context' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -698,6 +698,12 @@ export type HostToWebview =
   | { type: 'selectSession'; sessionId: string }
   /** The Health section (Problems / Hooks / MCP), sent while it is shown and when it changes. */
   | { type: 'health'; view: import('./health').HealthView }
+  /** Context section: instruction / memory files or effective settings of the chosen folder, while the section is open. */
+  | { type: 'context'; view: import('./context').ContextView }
+  /** The selected context file's content (the reply to contextView's `selected`, sent again when it changes). */
+  | { type: 'contextFile'; id: string; content: import('./context').ContextFileContent | null }
+  /** One env value, after the user asked to reveal it (contextAction revealEnv); null when it no longer exists. */
+  | { type: 'contextEnvValue'; source: string; key: string; value: string | null }
   /** The Workflows section's Library (sent while it is shown, when it changes). */
   | { type: 'library'; view: LibraryView }
   /** Show the comparison of two runs (chosen with Compare with…). */
@@ -744,6 +750,10 @@ export type WebviewToHost =
   | { type: 'healthView'; visible: boolean; days?: number; allProjects?: boolean }
   /** A Health action; ids are the host's own (it resolves them, asks where and confirms settings edits). */
   | ({ type: 'healthAction' } & import('./health').HealthAction)
+  /** The Context section is shown (or hidden): which folder, tab and file it needs. The host computes only that. */
+  | { type: 'contextView'; visible: boolean; folder: string | null; tab: import('./context').ContextTab; selected: string | null }
+  /** Context actions; the host re-resolves every id and path from its own scan and confirms deletes itself. */
+  | ({ type: 'contextAction'; folder: string | null } & import('./context').ContextActionMsg)
   /** Stop a running background command or Monitor, or a background agent (the host re-resolves it and confirms). */
   | { type: 'stopTask'; sessionId: string; taskId: string }
   | { type: 'stopAgent'; sessionId: string; agentId: string }

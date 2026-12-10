@@ -227,6 +227,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   const health = new HealthModel({ projectsDir, configDir: () => path.dirname(projectsDir()), folders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) });
   setHealthModel(health);
   ctx.subscriptions.push(health, { dispose: () => setHealthModel(undefined) }, vscode.commands.registerCommand('workflowLens.showHealth', () => showPanel({ section: 'health' })));
+  ctx.subscriptions.push(vscode.commands.registerCommand('workflowLens.showContext', () => showPanel({ section: 'context' })));
   // Block 5: the Library (scanned only while the dashboard shows it), Stop for tasks and agents, comparing runs.
   const library = new LibraryModel(store, () => path.dirname(projectsDir()), projectsDir);
   DashboardPanel.library = library;
