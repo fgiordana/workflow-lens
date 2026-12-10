@@ -7,9 +7,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
+import { sameRef, type AgentDetail, type AgentRef, type DefRef, type HostToWebview, type Section, type SkillRef, type TaskRef, type WebviewToHost } from '../shared/protocol';
+import { RequestsReader, parseRequestLimit } from '../data/requests';
 import { RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE, parseAgentRef, runStateView, type WorkflowStore } from '../data/store';
-import { readOutputTail } from '../data/output';
+import { OUTPUT_MAX_BYTES, parseOutputBytes, readOutputTail, readOutputWindow } from '../data/output';
 import type { ControlClient } from './control';
 import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
@@ -35,7 +36,11 @@ export function parseTaskRef(x: unknown): TaskRef | undefined {
     : undefined;
 }
 
+/** The most text one copy request may put on the clipboard (a full-output view is up to 8 MB). */
+const MAX_COPY_CHARS = 10_000_000;
 const OUTPUT_POLL_MS = 2000;
+/** The output-rate estimate looks back over this long. */
+const RATE_WINDOW_MS = 30_000;
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
@@ -54,6 +59,14 @@ export class DashboardPanel implements vscode.Disposable {
   private lastOutput = '';
   private lastDefsJson = '';
   private lastSkillsJson = '';
+  /** Full-output mode: how much of the end of the selected task's output the webview asked for. */
+  private fullBytes: number | null = null;
+  private lastFull = '';
+  private lastEventsJson = '';
+  /** Recent (time, size) samples of the selected task's output, for its rate. */
+  private samples: Array<{ t: number; size: number }> = [];
+  /** The Requests tab's agent: its transcript is read only while the tab is open. */
+  private requests?: { ref: AgentRef; reader: RequestsReader; limit: number; last: string; prices: unknown; timer?: NodeJS.Timeout };
 
   static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, skills: SkillsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
@@ -99,6 +112,7 @@ export class DashboardPanel implements vscode.Disposable {
     DashboardPanel.current = undefined;
     if (this.stateTimer) clearTimeout(this.stateTimer);
     this.stopOutputPoll();
+    this.stopRequests();
     this.disposables.forEach((d) => d.dispose());
     this.panel.dispose();
   }
@@ -121,6 +135,8 @@ export class DashboardPanel implements vscode.Disposable {
       this.sendRunOutput(false);
       this.sendDetail(false);
       this.sendOutput(false);
+      this.sendTaskEvents(false);
+      this.pumpRequests();
     }, delay);
   }
 
@@ -136,7 +152,8 @@ export class DashboardPanel implements vscode.Disposable {
       type: 'state',
       // Without logs and results (most of the size): the selected run's come in runOutput.
       runs: snap.runs.map(runStateView),
-      tasks: snap.tasks,
+      // Without the Monitor event logs: the selected task's come in taskEvents.
+      tasks: snap.tasks.map(({ eventLog: _log, ...t }) => t),
       agents: snap.agents,
       sessions: snap.sessions,
       requests: this.control.list(),
@@ -202,17 +219,111 @@ export class DashboardPanel implements vscode.Disposable {
       st = undefined;
     }
     const key = `${sel.sessionId}/${sel.taskId}/${file ?? ''}/${st?.size ?? -1}/${st?.mtimeMs ?? -1}/${max}`;
+    if (st) this.sample(st.size);
     if (!force && key === this.lastOutput) return;
     this.lastOutput = key;
+    this.sendFullOutput(force);
     const base = { type: 'taskOutput' as const, sessionId: sel.sessionId, taskId: sel.taskId };
     if (!file || !st) {
       this.post({ ...base, text: '', size: 0, truncated: false, error: 'No output file: it was never written, was cleaned up, or is not a plain file.' });
       return;
     }
     try {
-      this.post({ ...base, ...readOutputTail(file, max) });
+      this.post({ ...base, ...readOutputTail(file, max), mtime: st.mtimeMs, rate: this.rate() });
     } catch (e) {
       this.post({ ...base, text: '', size: st.size, truncated: false, error: `Could not read the output: ${(e as Error).message}` });
+    }
+  }
+
+  /** Notes the output size over time (the selected task only) for the bytes-per-second figure. */
+  private sample(size: number) {
+    const t = Date.now();
+    const last = this.samples[this.samples.length - 1];
+    if (last && last.t === t) return;
+    if (last && size < last.size) this.samples = []; // truncated or replaced
+    this.samples.push({ t, size });
+    while (this.samples.length > 2 && t - this.samples[1].t > RATE_WINDOW_MS) this.samples.shift();
+  }
+
+  /** Bytes per second the output grew by over the last half minute; undefined without two samples. */
+  private rate(): number | undefined {
+    const a = this.samples[0];
+    const b = this.samples[this.samples.length - 1];
+    return a && b && b.t > a.t ? Math.max(0, (b.size - a.size) / ((b.t - a.t) / 1000)) : undefined;
+  }
+
+  /** Full-output mode: the raw end of the file, as far back as the webview asked (re-sent when the file changes). */
+  private sendFullOutput(force: boolean) {
+    const sel = this.selectedTask;
+    const bytes = this.fullBytes;
+    if (!this.ready || !sel || bytes === null) return;
+    const file = this.store.taskOutputPath(sel.sessionId, sel.taskId);
+    const base = { type: 'taskOutputFull' as const, sessionId: sel.sessionId, taskId: sel.taskId, maxBytes: OUTPUT_MAX_BYTES };
+    if (!file) {
+      this.post({ ...base, text: '', size: 0, from: 0, capped: false, error: 'No output file: it was never written, was cleaned up, or is not a plain file.' });
+      return;
+    }
+    try {
+      const w = readOutputWindow(file, bytes);
+      const key = `${sel.sessionId}/${sel.taskId}/${bytes}/${w.size}/${w.from}`;
+      if (!force && key === this.lastFull) return;
+      this.lastFull = key;
+      this.post({ ...base, ...w });
+    } catch (e) {
+      this.post({ ...base, text: '', size: 0, from: 0, capped: false, error: `Could not read the output: ${(e as Error).message}` });
+    }
+  }
+
+  /** The selected Monitor's events, when they changed. */
+  private sendTaskEvents(force: boolean) {
+    const sel = this.selectedTask;
+    if (!this.ready || !sel) return;
+    const t = this.store.getTask(sel.sessionId, sel.taskId);
+    if (!t || t.kind !== 'monitor') return;
+    const events = t.eventLog ?? [];
+    const dropped = t.eventsDropped ?? 0;
+    const json = `${sel.sessionId}/${sel.taskId}/${dropped}/${events.length}/${events[events.length - 1]?.at ?? ''}/${events[events.length - 1]?.text.length ?? ''}`;
+    if (!force && json === this.lastEventsJson) return;
+    this.lastEventsJson = json;
+    this.post({ type: 'taskEvents', sessionId: sel.sessionId, taskId: sel.taskId, events, dropped });
+  }
+
+  // ---------------------------------------------------------------- requests (on demand)
+
+  private stopRequests() {
+    if (this.requests?.timer) clearTimeout(this.requests.timer);
+    this.requests = undefined;
+  }
+
+  /**
+   * Reads the next slice of the Requests tab's transcript and sends the list when it changed. A
+   * file bigger than a slice takes several steps, a few milliseconds apart.
+   */
+  private pumpRequests() {
+    const r = this.requests;
+    if (!r || !this.ready || r.timer) return;
+    const prices = this.store.priceTable;
+    const repriced = r.prices !== prices;
+    if (repriced) {
+      r.reader.reprice(prices);
+      r.prices = prices;
+    }
+    const read = r.reader.step();
+    // Nothing new in the file, and the same prices and page as the last list sent: nothing to do.
+    if (!read && !repriced && r.last !== '' && !r.reader.loading) return;
+    const view = r.reader.view(r.limit);
+    const json = JSON.stringify(view);
+    if (json !== r.last) {
+      r.last = json;
+      this.post({ type: 'agentRequests', ref: r.ref, view });
+    }
+    if (r.reader.loading) {
+      r.timer = setTimeout(() => {
+        if (this.requests === r) {
+          r.timer = undefined;
+          this.pumpRequests();
+        }
+      }, 10);
     }
   }
 
@@ -291,10 +402,50 @@ export class DashboardPanel implements vscode.Disposable {
         const ref = parseTaskRef(m);
         this.selectedTask = ref;
         this.lastOutput = '';
+        this.lastFull = '';
+        this.lastEventsJson = '';
+        this.fullBytes = null;
+        this.samples = [];
         this.stopOutputPoll();
         if (!ref) break;
         this.sendOutput(true);
+        this.sendTaskEvents(true);
         if (this.store.getTask(ref.sessionId, ref.taskId)?.status === 'running') this.startOutputPoll();
+        break;
+      }
+      case 'loadTaskOutput': {
+        // Full-output mode for the selected task only: a whole number of pages up to the cap.
+        const ref = parseTaskRef(m);
+        const sel = this.selectedTask;
+        if (!ref || !sel || ref.sessionId !== sel.sessionId || ref.taskId !== sel.taskId) break;
+        this.fullBytes = parseOutputBytes((m as { bytes?: unknown }).bytes);
+        this.lastFull = '';
+        if (this.fullBytes !== null) this.sendFullOutput(true);
+        break;
+      }
+      case 'followTaskOutput': {
+        const ref = parseTaskRef(m);
+        if (ref) void vscode.commands.executeCommand('workflowLens.followTaskOutput', ref, { fromStart: (m as { fromStart?: unknown }).fromStart === true });
+        break;
+      }
+      case 'selectRequests': {
+        const ref = parseAgentRef(m.ref);
+        const limit = parseRequestLimit(m.limit);
+        const file = ref && (ref.scope !== 'run' || this.store.getRun(ref.runId)) ? this.store.transcriptFor(ref) : undefined;
+        if (!ref || !file) {
+          this.stopRequests();
+          if (ref) this.post({ type: 'agentRequests', ref, view: null });
+          break;
+        }
+        const cur = this.requests;
+        if (cur && sameRef(cur.ref, ref) && cur.reader.file === file) {
+          cur.limit = limit;
+          cur.last = '';
+        } else {
+          this.stopRequests();
+          this.requests = { ref, reader: new RequestsReader(file, this.store.priceTable), limit, last: '', prices: this.store.priceTable };
+        }
+        this.pumpRequests();
         break;
       }
       case 'openTaskOutput': {
@@ -329,7 +480,7 @@ export class DashboardPanel implements vscode.Disposable {
         void vscode.commands.executeCommand('workflowLens.installBridge');
         break;
       case 'copy':
-        if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text.slice(0, 200_000));
+        if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text.slice(0, MAX_COPY_CHARS));
         break;
       case 'defAction': {
         // Only the validated reference goes on; the commands resolve it strictly (by id) in a

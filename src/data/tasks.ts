@@ -15,7 +15,7 @@
 //   notifications: queue-operation enqueue {content}, attachment queued_command {prompt,
 //     commandMode:"task-notification"}, and user messages whose text is the notification.
 import * as fs from 'node:fs';
-import type { BackgroundTaskView, TaskKind, TaskStatus } from '../shared/protocol';
+import type { BackgroundTaskView, TaskEvent, TaskKind, TaskStatus } from '../shared/protocol';
 import { AGENT_ID_RE, RUN_ID_RE, TASK_ID_RE, isTaskOutputPath } from '../../bridge/claude-layout.mjs';
 
 export { TASK_ID_RE };
@@ -26,6 +26,8 @@ const MAX_TEXT = 1000;
 /** Bash / Monitor tool calls waiting for their result (only a background launch is kept). */
 const MAX_PENDING = 64;
 const MAX_SEEN = 20_000;
+/** Monitor events kept per task (the newest); older ones are counted in `eventsDropped`. */
+export const MAX_EVENT_LOG = 200;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const str = (v: unknown, n = MAX_TEXT): string | undefined => (typeof v === 'string' && v ? clip(v, n) : undefined);
@@ -155,6 +157,11 @@ export interface TaskRecord {
   lastActivity?: number;
   events: number;
   lastEvent?: string;
+  /** The events Claude was told about, oldest first, at most MAX_EVENT_LOG (with the end-of-stream line, if any). */
+  eventLog: TaskEvent[];
+  eventsDropped: number;
+  /** Working directory recorded with the launching tool call. */
+  cwd?: string;
   persistent?: boolean;
   expiresAt?: number;
   stopRequested?: boolean;
@@ -200,6 +207,7 @@ interface PendingLaunch {
   persistent?: boolean;
   /** Bash with input.run_in_background === true. */
   background?: boolean;
+  cwd?: string;
 }
 
 /** The launch message of a background Bash command (only trusted as a fallback, see onToolResult). */
@@ -226,7 +234,7 @@ export class BackgroundTaskTracker {
     try {
       switch (e.type) {
         case 'assistant':
-          return this.onAssistant(e.message, at);
+          return this.onAssistant(e.message, at, str(e.cwd, 1000));
         case 'user':
           return this.onUser(e, at, ownerAgentId);
         case 'attachment':
@@ -250,7 +258,7 @@ export class BackgroundTaskTracker {
   }
 
   /** Remembers Bash / Monitor / TaskStop calls until their results arrive (nothing visible changes yet). */
-  private onAssistant(msg: Json, at?: number): boolean {
+  private onAssistant(msg: Json, at?: number, cwd?: string): boolean {
     if (!msg || !Array.isArray(msg.content)) return false;
     for (const b of msg.content) {
       if (!b || b.type !== 'tool_use' || typeof b.id !== 'string') continue;
@@ -264,6 +272,7 @@ export class BackgroundTaskTracker {
           timeoutMs: typeof input.timeout_ms === 'number' ? input.timeout_ms : undefined,
           persistent: typeof input.persistent === 'boolean' ? input.persistent : undefined,
           background: b.name === 'Bash' && input.run_in_background === true,
+          cwd,
         });
         if (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
       } else if (b.name === 'TaskStop' || b.name === 'KillShell' || b.name === 'KillBash') {
@@ -375,6 +384,7 @@ export class BackgroundTaskTracker {
     if (launch) {
       t.command ??= launch.command;
       t.description ??= launch.description;
+      t.cwd ??= launch.cwd;
     }
     t.startedAt ??= launch?.at ?? at;
     this.touch(t, at);
@@ -469,6 +479,11 @@ export class BackgroundTaskTracker {
       if (n.event !== undefined) {
         if (!n.status) t.events++;
         t.lastEvent = n.event;
+        t.eventLog.push({ at, text: n.event, ...(n.status ? { end: true } : {}) });
+        if (t.eventLog.length > MAX_EVENT_LOG) {
+          t.eventLog.shift();
+          t.eventsDropped++;
+        }
       }
       if (status) {
         // A later notification can follow a resumed session; the latest terminal one wins.
@@ -500,7 +515,7 @@ export class BackgroundTaskTracker {
   private task(id: string, owner: string | undefined, kind: TaskKind): TaskRecord {
     let t = this.tasks.get(id);
     if (!t) {
-      t = { id, kind, events: 0, ownerAgentId: owner };
+      t = { id, kind, events: 0, eventLog: [], eventsDropped: 0, ownerAgentId: owner };
       this.tasks.set(id, t);
     }
     return t;
@@ -544,7 +559,7 @@ export function taskStatus(t: TaskRecord, live: boolean, now: number): TaskStatu
   return live ? 'running' : 'unknown';
 }
 
-export function taskView(t: TaskRecord, ctx: { sessionId: string; project: string; live: boolean; now: number; outputSize?: number; ownerLabel?: string }): BackgroundTaskView {
+export function taskView(t: TaskRecord, ctx: { sessionId: string; project: string; live: boolean; now: number; outputSize?: number; outputMtime?: number; ownerLabel?: string }): BackgroundTaskView {
   const status = taskStatus(t, ctx.live, ctx.now);
   const ended = status !== 'running' && status !== 'unknown';
   return {
@@ -566,7 +581,12 @@ export function taskView(t: TaskRecord, ctx: { sessionId: string; project: strin
     events: t.events,
     lastEvent: t.lastEvent,
     outputSize: ctx.outputSize,
+    outputMtime: ctx.outputSize !== undefined ? ctx.outputMtime : undefined,
     expiresAt: t.expiresAt,
+    launchTool: t.kind === 'monitor' ? 'Monitor' : t.kind === 'bash' ? 'Bash' : undefined,
+    cwd: t.cwd,
+    eventLog: t.eventLog.length ? t.eventLog.slice() : undefined,
+    eventsDropped: t.eventsDropped || undefined,
   };
 }
 

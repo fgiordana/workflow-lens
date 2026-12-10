@@ -10,6 +10,7 @@ import { ControlClient } from './control';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
+import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
 
@@ -261,6 +262,29 @@ export function activate(ctx: vscode.ExtensionContext) {
       const f = store.taskOutputPath(task.sessionId, task.taskId);
       if (f) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(f));
       else void vscode.window.showWarningMessage('Workflow Lens: this task has no output file (it was never written, was cleaned up, or is not a plain file).');
+    }),
+    vscode.commands.registerCommand('workflowLens.followTaskOutput', async (arg?: TaskNode | TaskRef, opts?: unknown) => {
+      const task = taskOf(arg) ?? (await pickTask());
+      if (!task) return;
+      const f = store.taskOutputPath(task.sessionId, task.taskId);
+      if (!f) {
+        void vscode.window.showWarningMessage('Workflow Lens: this task has no output file (it was never written, was cleaned up, or is not a plain file).');
+        return;
+      }
+      // From the dashboard, a boolean says where to start; from a menu the second argument is something else.
+      let fromStart: boolean | undefined = opts && typeof opts === 'object' && !Array.isArray(opts) && typeof (opts as { fromStart?: unknown }).fromStart === 'boolean' ? (opts as { fromStart: boolean }).fromStart : undefined;
+      if (fromStart === undefined) {
+        const pick = await vscode.window.showQuickPick(
+          [
+            { label: 'Last 64 KB, then follow', description: 'default', fromStart: false },
+            { label: 'From the beginning, then follow', fromStart: true },
+          ],
+          { title: 'Follow task output in a terminal', placeHolder: 'Where to start' },
+        );
+        if (!pick) return;
+        fromStart = pick.fromStart;
+      }
+      followTaskOutput(store, task, f, fromStart);
     }),
     vscode.commands.registerCommand('workflowLens.showAgent', (arg?: AgentNode | AgentRef) => {
       const ref = refOf(arg);
