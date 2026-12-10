@@ -444,3 +444,57 @@ test('setOptions: only data settings re-read; pricing and stallMinutes work on w
   assert.equal(WorkflowStore.SETTINGS, STORE_SETTINGS);
   store.dispose();
 });
+
+test('JsonlTail: a line that starts with a skip prefix is discarded from its start, not buffered whole', () => {
+  const f = path.join(tmp(), 'blobs.jsonl');
+  const big = JSON.stringify({ ...blob(1), message: { role: 'user', content: [{ type: 'text', text: 'b'.repeat(10_000) }] } });
+  fs.writeFileSync(f, lines([{ a: 1 }]) + big + '\n' + lines([{ b: 2 }]) + big + '\n' + lines([{ c: 3 }]));
+  // maxLineBytes is below the blob's length: a buffered blob would be dropped as a long line.
+  const t = new JsonlTail(f, { skipPrefixes: UNUSED_LINE_PREFIXES, maxLineBytes: 4096, maxChunk: 1024 });
+  const got: unknown[] = [];
+  for (let i = 0; i < 100; i++) {
+    const r = t.readNew({ maxBytes: 1500 });
+    got.push(...r.entries);
+    if (!r.more) break;
+  }
+  assert.deepEqual(got, [{ a: 1 }, { b: 2 }, { c: 3 }]);
+  assert.equal(t.skippedLongLines, 0, 'never held long enough to count as a long line');
+  assert.equal(t.position, fs.statSync(f).size);
+});
+
+test('JsonlTail: a skip prefix split across reads is still recognised; other lines across reads are intact', () => {
+  const dir = tmp();
+  const f = path.join(dir, 'split.jsonl');
+  const head = lines([{ pad: 'x'.repeat(1000 - 11) }]); // 1000 bytes: the blob starts 24 bytes before the 1024-byte cut
+  assert.equal(Buffer.byteLength(head), 1000);
+  fs.writeFileSync(f, head + JSON.stringify(blob(2)) + '\n' + lines([{ after: 'é'.repeat(700) }]));
+  for (const chunk of [1024, 1030, 4096]) {
+    const t = new JsonlTail(f, { skipPrefixes: UNUSED_LINE_PREFIXES, maxChunk: chunk });
+    const got: unknown[] = [];
+    for (let i = 0; i < 100; i++) {
+      const r = t.readNew({ maxBytes: chunk });
+      got.push(...r.entries);
+      if (!r.more) break;
+    }
+    assert.deepEqual(got, [{ pad: 'x'.repeat(989) }, { after: 'é'.repeat(700) }], `chunk ${chunk}`);
+  }
+  // Readers share one read buffer: a partial line carried by one survives another's reads.
+  const g = path.join(dir, 'other.jsonl');
+  fs.writeFileSync(g, lines(Array.from({ length: 50 }, (_, i) => ({ other: i, pad: 'o'.repeat(200) }))));
+  const a = new JsonlTail(f, { maxChunk: 1024 });
+  const first = a.readNew({ maxBytes: 1500 }).entries;
+  assert.equal(new JsonlTail(g, { maxChunk: 4096 }).readNew().entries.length, 50);
+  const rest = a.readNew().entries;
+  assert.deepEqual([...first, ...rest], [{ pad: 'x'.repeat(989) }, blob(2), { after: 'é'.repeat(700) }]);
+});
+
+test('JsonlTail: an unterminated last line is parsed once complete; a skipped one never', () => {
+  const f = path.join(tmp(), 'tail.jsonl');
+  fs.writeFileSync(f, lines([{ a: 1 }]) + JSON.stringify({ b: 2 }));
+  const t = new JsonlTail(f, { skipPrefixes: UNUSED_LINE_PREFIXES });
+  assert.deepEqual(t.readNew().entries, [{ a: 1 }, { b: 2 }]);
+  fs.appendFileSync(f, '\n' + JSON.stringify(blob(3)));
+  assert.deepEqual(t.readNew().entries, []);
+  fs.appendFileSync(f, '\n' + lines([{ c: 3 }]));
+  assert.deepEqual(t.readNew().entries, [{ c: 3 }]);
+});
