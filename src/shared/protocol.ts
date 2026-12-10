@@ -632,7 +632,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'code';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -679,6 +679,12 @@ export type HostToWebview =
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
   | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** Open Claude Code sessions of every project (and, while the Sessions section is shown, recently closed ones). */
+  | { type: 'liveSessions'; view: import('./sessions').SessionsView }
+  /** The all-projects spend dashboard (while the Spend section is shown). */
+  | { type: 'spend'; view: import('./spend').SpendView }
+  /** Show a session in the Sessions section (from the status bar item, a notification or the quick pick). */
+  | { type: 'selectSession'; sessionId: string }
   /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
   | ({ type: 'code' } & CodeUpdate);
 
@@ -711,6 +717,12 @@ export type WebviewToHost =
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
   | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** The Sessions section is shown (closed sessions and costs are computed only then). */
+  | { type: 'watchSessions'; on: boolean }
+  /** The Spend section is shown with this range (null: hidden). */
+  | { type: 'watchSpend'; range: 7 | 30 | 90 | null }
+  /** A session action; the host re-resolves the session by id (and confirms resuming). */
+  | { type: 'sessionAction'; action: import('./sessions').SessionAction; sessionId: string }
   /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
   | ({ type: 'code' } & CodeRequest);
 

@@ -45,6 +45,8 @@ test('protocol: the host and the webview use the same message names, in both dir
   const block = (name: string) => protocol.slice(protocol.indexOf(`export type ${name} =`)).split(/\n\n|;\n\n/)[0];
   const types = (name: string) => sorted(all(/type: '([A-Za-z]+)'/g, block(name)));
   const panel = read('src/host/panel.ts');
+  // The sessions hub posts its views through the panel.
+  const posters = panel + read('src/host/sessions.ts');
   const webview = sources('src/webview').map(read).join('\n');
   // webview -> host: each one is sent by the webview, and the host handles exactly these
   const toHost = types('WebviewToHost');
@@ -54,7 +56,7 @@ test('protocol: the host and the webview use the same message names, in both dir
   // host -> webview: each one is posted by the host and handled by the webview
   const toWebview = types('HostToWebview');
   for (const t of toWebview) {
-    assert.ok(new RegExp(`type: '${t}'`).test(panel), `panel.ts posts '${t}'`);
+    assert.ok(new RegExp(`type: '${t}'`).test(posters), `the host posts '${t}'`);
     assert.ok(new RegExp(`\\.type === '${t}'`).test(read('src/webview/main.tsx')), `main.tsx handles '${t}'`);
   }
 });

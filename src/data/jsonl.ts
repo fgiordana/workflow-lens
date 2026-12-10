@@ -44,6 +44,15 @@ export const UNUSED_LINE_PREFIXES = ['{"type":"api-request-blob"'];
 const EMPTY = Buffer.alloc(0);
 const NL = 0x0a;
 const DEFAULT_MAX_LINE = 64 * 1024 * 1024;
+/** Chunks up to this size are read into one buffer shared by every reader (reads are synchronous). */
+const SCRATCH_MAX = 16 * 1024 * 1024;
+let scratch: Buffer = EMPTY;
+
+function scratchBuffer(len: number): Buffer {
+  if (len > SCRATCH_MAX) return Buffer.allocUnsafe(len);
+  if (scratch.length < len) scratch = Buffer.allocUnsafeSlow(len);
+  return scratch;
+}
 
 export class JsonlTail {
   private offset = 0;
@@ -58,6 +67,8 @@ export class JsonlTail {
   skippedBytes = 0;
   private readonly accept?: (buf: Buffer, start: number, end: number) => boolean;
   private readonly reject?: (buf: Buffer, start: number, end: number) => boolean;
+  /** Length of the longest skip prefix. */
+  private readonly prefixMax: number;
   /** Lines dropped because they were longer than maxLineBytes. */
   skippedLongLines = 0;
 
@@ -76,6 +87,7 @@ export class JsonlTail {
       this.accept = (buf, start, end) => pf(buf.toString('utf8', start, end));
     }
     const prefixes = (opts.skipPrefixes ?? []).filter((p) => p.length).map((p) => Buffer.from(p, 'utf8'));
+    this.prefixMax = prefixes.reduce((m, p) => Math.max(m, p.length), 0);
     if (prefixes.length) {
       this.reject = (buf, start, end) => prefixes.some((p) => end - start >= p.length && buf.compare(p, 0, p.length, start, start + p.length) === 0);
     }
@@ -115,34 +127,34 @@ export class JsonlTail {
       fd = fs.openSync(this.file, 'r');
       while (this.offset < st.size && read < budget) {
         const len = Math.min(this.maxChunk, st.size - this.offset, budget - read);
-        const buf = Buffer.allocUnsafe(len);
+        const buf = scratchBuffer(len);
         const n = fs.readSync(fd, buf, 0, len, this.offset);
         if (n <= 0) break;
         this.offset += n;
         read += n;
-        const data = this.partial.length ? Buffer.concat([this.partial, buf.subarray(0, n)]) : buf.subarray(0, n);
+        // The chunk lives in the shared scratch buffer: lines are handled in place, and only the
+        // line that spans the previous chunk and the unterminated remainder are copied out.
+        const data = buf.subarray(0, n);
         let start = 0;
-        if (this.skipping) {
+        if (this.skipping || this.partial.length) {
           const nl = data.indexOf(NL);
           if (nl < 0) {
-            this.partial = EMPTY;
+            if (!this.skipping) this.carry(data, 0);
             continue;
           }
-          this.skipping = false;
+          if (this.skipping) this.skipping = false;
+          else {
+            const spanning = Buffer.concat([this.partial, data.subarray(0, nl)]);
+            this.partial = EMPTY;
+            this.line(spanning, 0, spanning.length, out);
+          }
           start = nl + 1;
         }
         for (let nl = data.indexOf(NL, start); nl >= 0; nl = data.indexOf(NL, start)) {
           this.line(data, start, nl, out);
           start = nl + 1;
         }
-        if (data.length - start > this.maxLine) {
-          this.partial = EMPTY;
-          this.skipping = true;
-          this.skippedLongLines++;
-        } else {
-          // Copy the remainder so the (large) chunk buffer can be collected.
-          this.partial = start < data.length ? Buffer.from(data.subarray(start)) : EMPTY;
-        }
+        this.carry(data, start);
       }
       // A complete JSON object without trailing newline is still a valid entry if it parses.
       if (this.offset >= st.size && this.partial.length && this.partial[this.partial.length - 1] === 0x7d /* } */) {
@@ -165,6 +177,37 @@ export class JsonlTail {
       }
     }
     return error ? { entries: out, more: false, error } : { entries: out, more: this.offset < st.size };
+  }
+
+  /**
+   * Appends the unterminated end of a chunk (from `start`) to the carried partial line. A line
+   * that grows past maxLineBytes is dropped, and so is one whose start already matches a skip
+   * prefix (its bytes are discarded up to the next newline instead of being buffered).
+   */
+  private carry(data: Buffer, start: number) {
+    if (start >= data.length) return;
+    if (this.rejectsStart(data, start)) {
+      this.partial = EMPTY;
+      this.skipping = true;
+      return;
+    }
+    if (this.partial.length + data.length - start > this.maxLine) {
+      this.partial = EMPTY;
+      this.skipping = true;
+      this.skippedLongLines++;
+      return;
+    }
+    this.partial = this.partial.length ? Buffer.concat([this.partial, data.subarray(start)]) : Buffer.from(data.subarray(start));
+  }
+
+  /** Whether the carried partial line followed by `data` from `start` begins with a skip prefix. */
+  private rejectsStart(data: Buffer, start: number): boolean {
+    if (!this.reject) return false;
+    if (!this.partial.length) return this.reject(data, start, data.length);
+    // A carried line at least as long as every prefix was already checked when it was carried.
+    if (this.partial.length >= this.prefixMax) return false;
+    const head = Buffer.concat([this.partial, data.subarray(start, start + this.prefixMax)]);
+    return this.reject(head, 0, head.length);
   }
 
   private line(buf: Buffer, start: number, end: number, out: unknown[]) {

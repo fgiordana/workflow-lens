@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import type { SessionsHub } from './sessions';
 import { CodeController } from './code';
 
 export interface PanelSelect {
@@ -45,6 +46,8 @@ const RATE_WINDOW_MS = 30_000;
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
+  /** Sessions across projects and spend (set by the extension); the panel forwards their messages. */
+  static sessions?: SessionsHub;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
   private selected?: AgentRef;
@@ -101,6 +104,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
+    if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
     // The Code section's data comes from its controller (computed only while a Code tab shows).
     const code = CodeController.instance;
     if (code) this.disposables.push(code.attach({ post: (u) => this.post({ type: 'code', ...u }), visible: () => this.panel.visible, onDidChangeVisibility: this.panel.onDidChangeViewState }));
@@ -505,6 +509,12 @@ export class DashboardPanel implements vscode.Disposable {
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
+      case 'watchSessions':
+      case 'watchSpend':
+      case 'sessionAction':
+        // The hub validates these fields itself and re-resolves sessions by id.
+        DashboardPanel.sessions?.handle(m);
+        break;
       case 'code':
         // Validated and re-resolved by the controller (parseCodeRequest).
         CodeController.instance?.onMessage(m);

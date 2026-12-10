@@ -34,11 +34,18 @@ export interface UiState {
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens' | 'requests';
   /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
   sidebarWidth?: number;
+  /** Sessions section: the selected session (open or recently closed). */
+  liveSession?: string | null;
+  /** Sessions section: the "Recently closed" group is expanded. */
+  closedOpen?: boolean;
+  /** Spend section: the range in days, and the chart shown as a table. */
+  spendRange?: 7 | 30 | 90;
+  spendTable?: boolean;
   /** Code section: the tab and what is selected in it. */
   code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'code'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {
@@ -51,6 +58,7 @@ export const loadUiState = (): UiState => {
   };
   if (!SECTIONS.includes(s.section)) s.section = 'runs';
   if (typeof s.sidebarWidth !== 'number' || !Number.isFinite(s.sidebarWidth) || s.sidebarWidth <= 0) delete s.sidebarWidth;
+  if (s.spendRange !== 7 && s.spendRange !== 30 && s.spendRange !== 90) delete s.spendRange;
   if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
   return s;
 };
