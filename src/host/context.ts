@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { HostToWebview, WebviewToHost } from '../shared/protocol';
 import type { ContextFile, ContextFolderRef, ContextMemoryView, ContextTab, ContextView, MemoryType } from '../shared/context';
-import { MEMORY_TYPES, MEMORY_TYPE_HELP, isMemoryType, parseContextAction, parseContextView } from '../shared/context';
+import { MEMORY_TYPES, MEMORY_TYPE_HELP, isMemoryType, noticeText as q, parseContextAction, parseContextView } from '../shared/context';
 import { defaultProjectsDir } from '../data/store';
 import { projectDirOf } from '../../bridge/claude-layout.mjs';
 import {
@@ -381,7 +381,7 @@ export class ContextController implements vscode.Disposable {
     try {
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(file.path)), { preview: true });
     } catch (e) {
-      void vscode.window.showErrorMessage(`Workflow Lens: could not open ${file.path}: ${(e as Error).message}`);
+      void vscode.window.showErrorMessage(`Workflow Lens: could not open ${q(file.path)}: ${q((e as Error).message)}`);
       return;
     }
     if (file.readOnly) {
@@ -405,13 +405,13 @@ export class ContextController implements vscode.Disposable {
     const { file, scan } = this.find(folder, id);
     if (!file) return this.gone();
     const root = this.rootOf(file, folder, scan);
-    if (!file.deletable || !root) {
-      void vscode.window.showWarningMessage(`Workflow Lens: ${file.display} cannot be deleted from here (${file.readOnly ? 'it is managed by your organization' : file.kind === 'import' ? 'it is only imported by an instruction file' : file.kind === 'memory-index' ? 'it is the memory index' : 'it is outside the workspace folder'}).`);
+    if (!file.deletable || !root || (file.kind === 'memory' && scan.memoryReadOnly)) {
+      void vscode.window.showWarningMessage(`Workflow Lens: ${q(file.display)} cannot be deleted from here (${file.readOnly ? 'it is managed by your organization' : file.kind === 'import' ? 'it is only imported by an instruction file' : file.kind === 'memory-index' ? 'it is the memory index' : file.kind === 'memory' ? 'its memory folder is read-only here' : 'it is outside the workspace folder'}).`);
       return;
     }
     const check = checkContextDeletable(file.path, file.kind, root);
     if ('error' in check) {
-      void vscode.window.showErrorMessage(`Workflow Lens: not deleting ${file.display}: ${check.error}`);
+      void vscode.window.showErrorMessage(`Workflow Lens: not deleting ${q(file.display)}: ${q(check.error)}`);
       return;
     }
     // A memory also loses its line in MEMORY.md: the confirmation lists exactly those lines.
@@ -428,20 +428,20 @@ export class ContextController implements vscode.Disposable {
         : file.load === 'startup'
           ? '\n\nClaude Code loads it at the start of every session here; new sessions will no longer get these instructions.'
           : '';
-    const ok = await vscode.window.showWarningMessage(`Delete ${what}?`, { modal: true, detail: `This file is moved to the trash:\n${check.path}${effect}` }, 'Move to Trash');
+    const ok = await vscode.window.showWarningMessage(`Delete ${q(what)}?`, { modal: true, detail: `This file is moved to the trash:\n${check.path}${effect}` }, 'Move to Trash');
     if (ok !== 'Move to Trash') return;
     // Checked again: the file may have changed while the dialog was open.
     const again = checkContextDeletable(file.path, file.kind, root);
     if ('error' in again || again.path !== check.path) {
       this.invalidate(true);
-      void vscode.window.showErrorMessage(`Workflow Lens: not deleting ${file.display}: it changed while the dialog was open${'error' in again ? ` (${again.error})` : ''}.`);
+      void vscode.window.showErrorMessage(`Workflow Lens: not deleting ${q(file.display)}: it changed while the dialog was open${'error' in again ? ` (${q(again.error)})` : ''}.`);
       return;
     }
     try {
       await vscode.workspace.fs.delete(vscode.Uri.file(again.path), { useTrash: true });
     } catch (e) {
       this.invalidate(true);
-      void vscode.window.showErrorMessage(`Workflow Lens: could not move ${again.path} to the trash (${(e as Error).message}). Nothing was deleted.`);
+      void vscode.window.showErrorMessage(`Workflow Lens: could not move ${q(again.path)} to the trash (${q((e as Error).message)}). Nothing was deleted.`);
       return;
     }
     if (index && plan?.removed.length) {
@@ -454,7 +454,7 @@ export class ContextController implements vscode.Disposable {
         try {
           writeAtomic(index, redo.text);
         } catch (e) {
-          void vscode.window.showWarningMessage(`Workflow Lens: the memory was moved to the trash, but its line could not be removed from MEMORY.md (${(e as Error).message}).`);
+          void vscode.window.showWarningMessage(`Workflow Lens: the memory was moved to the trash, but its line could not be removed from MEMORY.md (${q((e as Error).message)}).`);
         }
       }
     }
@@ -481,7 +481,7 @@ export class ContextController implements vscode.Disposable {
     if (!base || path.dirname(pick.file) !== path.resolve(base)) return;
     const r = fs.existsSync(pick.file) ? { file: pick.file } : createClaudeMd(pick.file, pick.target);
     if ('error' in r && !r.exists) {
-      void vscode.window.showErrorMessage(`Workflow Lens: ${r.error}`);
+      void vscode.window.showErrorMessage(`Workflow Lens: ${q(r.error)}`);
       return;
     }
     this.invalidate(true);
@@ -496,8 +496,12 @@ export class ContextController implements vscode.Disposable {
     const scan = this.scanMemory(folder);
     const memDir = scan.memoryDir;
     if (!memDir) return;
+    if (scan.memoryReadOnly) {
+      void vscode.window.showWarningMessage(`Workflow Lens: no memory was created. ${q(scan.memoryReadOnly, 600)}`);
+      return;
+    }
     if (!scan.memoryEnabled) {
-      const go = await vscode.window.showWarningMessage(`Auto memory is off for this folder. ${scan.memoryNote ?? ''}`, { modal: true, detail: 'Claude will not read a memory created now until auto memory is turned on again.' }, 'Create Anyway');
+      const go = await vscode.window.showWarningMessage(`Auto memory is off for this folder. ${q(scan.memoryNote ?? '')}`, { modal: true, detail: 'Claude will not read a memory created now until auto memory is turned on again.' }, 'Create Anyway');
       if (go !== 'Create Anyway') return;
     }
     const type = await vscode.window.showQuickPick(
@@ -511,7 +515,7 @@ export class ContextController implements vscode.Disposable {
     };
     const name = await vscode.window.showInputBox({
       title: 'New memory (2/3): name',
-      prompt: `A short kebab-case slug: the file name in ${memDir}`,
+      prompt: `A short kebab-case slug: the file name in ${q(memDir, 500)}`,
       placeHolder: 'testing-commands',
       validateInput: (v) => validateMemoryName(v) ?? (taken(v) ? `A memory named "${v}" already exists.` : undefined),
     });
@@ -523,12 +527,19 @@ export class ContextController implements vscode.Disposable {
       validateInput: (v) => validateMemoryDescription(v),
     });
     if (description === undefined || validateMemoryDescription(description)) return;
+    // Checked again after the prompts: the settings or the folder may have changed meanwhile.
+    const now = this.scanMemory(folder);
+    if (now.memoryDir !== memDir || now.memoryReadOnly) {
+      void vscode.window.showWarningMessage(`Workflow Lens: no memory was created: the memory folder changed while the prompts were open${now.memoryReadOnly ? ` (${q(now.memoryReadOnly, 600)})` : ''}.`);
+      this.invalidate(true);
+      return;
+    }
     // The default location must stay inside Claude's projects folder; a custom autoMemoryDirectory is its own root.
     const { projectsDir } = contextDirs();
     const root = inside(path.resolve(projectsDir), path.resolve(memDir)) ? projectsDir : undefined;
     const r = createMemory(memDir, { name, description, type: type.type, title: memoryTitleOf(name) }, root);
     if ('error' in r) {
-      void vscode.window.showErrorMessage(`Workflow Lens: ${r.error}`);
+      void vscode.window.showErrorMessage(`Workflow Lens: ${q(r.error)}`);
       this.invalidate(true);
       return;
     }
@@ -536,7 +547,7 @@ export class ContextController implements vscode.Disposable {
     const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(r.file)));
     const line = editor.document.lineAt(Math.min(MEMORY_TEMPLATE_BODY_LINE, editor.document.lineCount - 1));
     editor.selection = new vscode.Selection(line.range.start, line.range.end);
-    void vscode.window.showInformationMessage(`Workflow Lens: created the memory "${name}" and added its line to MEMORY.md. Write the fact below the frontmatter.`);
+    void vscode.window.showInformationMessage(`Workflow Lens: created the memory "${q(name)}" and added its line to MEMORY.md. Write the fact below the frontmatter.`);
   }
 
   private async openSetting(folder: string | null, source: string, keys: string[]) {
@@ -553,7 +564,7 @@ export class ContextController implements vscode.Disposable {
       const range = doc.lineAt(line).range;
       await vscode.window.showTextDocument(doc, { preview: true, selection: new vscode.Range(range.start, range.start) });
     } catch (e) {
-      void vscode.window.showErrorMessage(`Workflow Lens: could not open ${target.path}: ${(e as Error).message}`);
+      void vscode.window.showErrorMessage(`Workflow Lens: could not open ${q(target.path)}: ${q((e as Error).message)}`);
     }
   }
 }

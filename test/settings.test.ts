@@ -9,6 +9,7 @@ import {
   contextFlags,
   countHooks,
   displayValue,
+  dropinId,
   envValueOf,
   findSchemaFile,
   flattenSettings,
@@ -116,11 +117,18 @@ test('readSettingsSources orders user, project, local, managed file, drop-ins by
       ['project', 'project', true],
       ['local', 'local', true],
       ['managed', 'managed', true],
-      ['dropin-0', 'managed', true],
-      ['dropin-1', 'managed', true],
+      [dropinId('10-a.json'), 'managed', true],
+      [dropinId('20-b.json'), 'managed', true],
     ],
   );
   assert.equal(path.basename(s[4].path), '10-a.json');
+  assert.match(s[4].id, /^dropin-[0-9a-f]{12}$/);
+  // Ids come from the file name, so adding a drop-in does not shift the others.
+  write(path.join(x.managedDir, 'managed-settings.d', '05-first.json'), json({ model: 'first' }));
+  const more = readSettingsSources(x);
+  assert.equal(more.find((v) => path.basename(v.path) === '10-a.json')?.id, dropinId('10-a.json'));
+  assert.equal(more.find((v) => path.basename(v.path) === '05-first.json')?.id, dropinId('05-first.json'));
+  fs.rmSync(path.join(x.managedDir, 'managed-settings.d', '05-first.json'));
   assert.equal(mergeSettings(s.filter((v) => v.active).map((v) => v.value)).model, 'b', 'the last drop-in wins');
   // MDM first-wins (default): the file tier is not used.
   const mdm = readSettingsSources({ ...x, mdm: [{ path: '/Library/Managed Preferences/com.anthropic.claudecode.plist', value: { model: 'mdm' } }] });
@@ -128,8 +136,8 @@ test('readSettingsSources orders user, project, local, managed file, drop-ins by
     mdm.filter((v) => v.scope === 'managed').map((v) => [v.id, v.active]),
     [
       ['managed', false],
-      ['dropin-0', false],
-      ['dropin-1', false],
+      [dropinId('10-a.json'), false],
+      [dropinId('20-b.json'), false],
       ['mdm', true],
     ],
   );
@@ -421,6 +429,8 @@ test('contextFlags reads what changes the instruction files; autoMemoryDirectory
   assert.equal(f.disableAutoMemory, true);
   assert.deepEqual(f.managedClaudeMd, { text: 'Org rules.', file: path.join(x.managedDir, 'managed-settings.json') });
   write(path.join(x.folder, '.claude', 'settings.local.json'), json({ autoMemoryDirectory: '~/local-mem' }));
-  assert.equal(contextFlags(readSettingsSources(x)).autoMemoryDirectory, '~/local-mem');
+  const local = contextFlags(readSettingsSources(x));
+  assert.equal(local.autoMemoryDirectory, '~/local-mem');
+  assert.deepEqual(local.autoMemoryDirectoryFrom, { scope: 'local', file: path.join(x.folder, '.claude', 'settings.local.json') }, 'where it came from decides whether the folder is writable');
   assert.equal(contextFlags(readSettingsSources(x), {}).disableAutoMemory, undefined);
 });
