@@ -631,7 +631,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend';
 
 export interface TaskRef {
   sessionId: string;
@@ -677,7 +677,13 @@ export type HostToWebview =
   /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** Open Claude Code sessions of every project (and, while the Sessions section is shown, recently closed ones). */
+  | { type: 'liveSessions'; view: import('./sessions').SessionsView }
+  /** The all-projects spend dashboard (while the Spend section is shown). */
+  | { type: 'spend'; view: import('./spend').SpendView }
+  /** Show a session in the Sessions section (from the status bar item, a notification or the quick pick). */
+  | { type: 'selectSession'; sessionId: string };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -707,7 +713,13 @@ export type WebviewToHost =
   | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
-  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** The Sessions section is shown (closed sessions and costs are computed only then). */
+  | { type: 'watchSessions'; on: boolean }
+  /** The Spend section is shown with this range (null: hidden). */
+  | { type: 'watchSpend'; range: 7 | 30 | 90 | null }
+  /** A session action; the host re-resolves the session by id (and confirms resuming). */
+  | { type: 'sessionAction'; action: import('./sessions').SessionAction; sessionId: string };
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

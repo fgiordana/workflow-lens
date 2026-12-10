@@ -128,6 +128,12 @@ export class AgentAccumulator {
   /** Timestamp and message id of the latest assistant record: the agent's current turn. */
   private lastAssistantAt?: number;
   private lastAssistantId?: string;
+  /**
+   * A fork agent's transcript starts with a `fork-context-ref` record and a copy of the parent's
+   * last assistant message (`parentUuid: null`, same id and usage), which the parent already
+   * counts: true while that copy is expected, then its message id (its usage is not added).
+   */
+  private forkCopy?: true | string;
   private readonly cost: CostAccumulator;
   private files = new Map<string, FileTouch>();
   private images = new Map<string, ImageRef>();
@@ -192,9 +198,18 @@ export class AgentAccumulator {
       if (this.lastAt === undefined || at > this.lastAt) this.lastAt = at;
     }
     if (this.skills.ingest(e) && e.isMeta === true && typeof e.sourceToolUseID === 'string') this.skillLoaded(e.sourceToolUseID);
+    if (e.type === 'fork-context-ref') this.forkCopy = true;
     const msg = e.message;
     if (e.type === 'user' && msg) this.onUser(msg, at);
-    else if (e.type === 'assistant' && msg) this.onAssistant(msg, at);
+    else if (e.type === 'assistant' && msg) this.onAssistant(msg, at, this.isForkCopy(e, msg));
+  }
+
+  private isForkCopy(e: Json, msg: Json): boolean {
+    if (this.forkCopy === undefined) return false;
+    const id = typeof msg.id === 'string' && msg.id ? msg.id : undefined;
+    if (this.forkCopy !== true) return id === this.forkCopy;
+    this.forkCopy = e.parentUuid === null && id ? id : undefined;
+    return this.forkCopy !== undefined;
   }
 
   /** A Skill call's body was read: its feed item gets the approximate tokens. */
@@ -250,7 +265,7 @@ export class AgentAccumulator {
     }
   }
 
-  private onAssistant(msg: Json, at?: number) {
+  private onAssistant(msg: Json, at?: number, forkCopy = false) {
     this.sawAssistant = true;
     if (at && isFinite(at) && (this.lastAssistantAt === undefined || at > this.lastAssistantAt)) this.lastAssistantAt = at;
     const messageId = typeof msg.id === 'string' && msg.id ? msg.id : undefined;
@@ -258,7 +273,7 @@ export class AgentAccumulator {
     const model = typeof msg.model === 'string' && msg.model ? msg.model : this.model;
     if (model && !model.startsWith('<')) this.model = model;
     const u = msg.usage;
-    if (u && typeof u === 'object') {
+    if (u && typeof u === 'object' && !forkCopy) {
       // One API response can be split across several transcript entries that repeat the
       // same usage; it is counted once per message id (the latest entry wins). Each message is
       // priced with its own model, so a mid-transcript model switch is costed correctly.
