@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import { CodeController } from './code';
 
 export interface PanelSelect {
   section?: Section;
@@ -100,6 +101,9 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
+    // The Code section's data comes from its controller (computed only while a Code tab shows).
+    const code = CodeController.instance;
+    if (code) this.disposables.push(code.attach({ post: (u) => this.post({ type: 'code', ...u }), visible: () => this.panel.visible, onDidChangeVisibility: this.panel.onDidChangeViewState }));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -501,6 +505,10 @@ export class DashboardPanel implements vscode.Disposable {
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
+      case 'code':
+        // Validated and re-resolved by the controller (parseCodeRequest).
+        CodeController.instance?.onMessage(m);
+        break;
     }
   }
 

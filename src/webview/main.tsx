@@ -23,6 +23,7 @@ import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
+import { CodeList, CodeMain, codeTotal, receiveCode, useCodeStore } from './components/Code';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
 import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from './components/Definitions';
@@ -60,6 +61,7 @@ function App() {
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
+  const code = useCodeStore();
   const appRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now());
   const [skew, setSkew] = useState(0);
@@ -112,6 +114,8 @@ function App() {
         else if (section === 'agents') setUi({ section, ...(m.ref ? { agentRef: m.ref } : {}) });
         else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline' });
         else setUi({ section });
+      } else if (m.type === 'code') {
+        receiveCode(m);
       }
     };
     window.addEventListener('message', onMsg);
@@ -178,8 +182,9 @@ function App() {
     agents: agents.filter((a) => a.status === 'running').length,
     defs: 0,
     skills: 0,
+    code: 0,
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length };
+  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length, code: codeTotal(code) };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
     const def = defForType(defs, type);
@@ -266,6 +271,20 @@ function App() {
       <Empty icon="organization" title="No agents yet">
         Agents Claude starts with the Agent tool (outside workflows) appear here, foreground and background.
       </Empty>
+    );
+  } else if (ui.section === 'code') {
+    list = <CodeList ui={ui} onUi={setUi} now={clock} />;
+    main = (
+      <CodeMain
+        ui={ui}
+        onUi={setUi}
+        now={clock}
+        runs={runs}
+        agents={agents}
+        sessions={sessions}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+      />
     );
   } else {
     list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
