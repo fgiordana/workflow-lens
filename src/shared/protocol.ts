@@ -631,7 +631,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'context';
 
 export interface TaskRef {
   sessionId: string;
@@ -677,7 +677,13 @@ export type HostToWebview =
   /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** Context section: instruction / memory files or effective settings of the chosen folder, while the section is open. */
+  | { type: 'context'; view: import('./context').ContextView }
+  /** The selected context file's content (the reply to contextView's `selected`, sent again when it changes). */
+  | { type: 'contextFile'; id: string; content: import('./context').ContextFileContent | null }
+  /** One env value, after the user asked to reveal it (contextAction revealEnv); null when it no longer exists. */
+  | { type: 'contextEnvValue'; source: string; key: string; value: string | null };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -707,7 +713,11 @@ export type WebviewToHost =
   | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
-  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** The Context section is shown (or hidden): which folder, tab and file it needs. The host computes only that. */
+  | { type: 'contextView'; visible: boolean; folder: string | null; tab: import('./context').ContextTab; selected: string | null }
+  /** Context actions; the host re-resolves every id and path from its own scan and confirms deletes itself. */
+  | ({ type: 'contextAction'; folder: string | null } & import('./context').ContextActionMsg);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

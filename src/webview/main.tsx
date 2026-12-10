@@ -30,6 +30,7 @@ import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
 import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
+import { ContextList, ContextMain } from './components/Context';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
@@ -178,8 +179,9 @@ function App() {
     agents: agents.filter((a) => a.status === 'running').length,
     defs: 0,
     skills: 0,
+    context: 0,
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length };
+  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length, context: 0 };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
     const def = defForType(defs, type);
@@ -267,6 +269,9 @@ function App() {
         Agents Claude starts with the Agent tool (outside workflows) appear here, foreground and background.
       </Empty>
     );
+  } else if (ui.section === 'context') {
+    list = <ContextList ui={ui} onUi={setUi} />;
+    main = <ContextMain ui={ui} onUi={setUi} />;
   } else {
     list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
     main = run ? (

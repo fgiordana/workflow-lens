@@ -13,6 +13,7 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['agents', 'Agents', 'organization'],
   ['defs', 'Subagents', 'hubot'],
   ['skills', 'Skills', 'mortar-board'],
+  ['context', 'Context', 'book'],
 ];
 const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills' };
 
@@ -30,7 +31,7 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
             role="tab"
             aria-selected={props.section === id}
             class={props.section === id ? 'on' : ''}
-            title={`${label}: ${props.total[id]}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${props.running[id]} running)`}`}
+            title={id === 'context' ? 'Context: CLAUDE.md files, memory and effective settings' : `${label}: ${props.total[id]}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${props.running[id]} running)`}`}
             onClick={() => props.onSection(id)}
           >
             <Icon name={icon} />

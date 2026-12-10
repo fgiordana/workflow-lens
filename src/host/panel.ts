@@ -16,6 +16,7 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import { ContextController } from './context';
 
 export interface PanelSelect {
   section?: Section;
@@ -67,6 +68,8 @@ export class DashboardPanel implements vscode.Disposable {
   private samples: Array<{ t: number; size: number }> = [];
   /** The Requests tab's agent: its transcript is read only while the tab is open. */
   private requests?: { ref: AgentRef; reader: RequestsReader; limit: number; last: string; prices: unknown; timer?: NodeJS.Timeout };
+  /** The Context section (instruction files, memory, effective settings): computed only while it is open. */
+  private readonly context: ContextController;
 
   static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, skills: SkillsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
@@ -94,6 +97,8 @@ export class DashboardPanel implements vscode.Disposable {
     this.panel.iconPath = vscode.Uri.joinPath(ctx.extensionUri, 'media', 'activity.svg');
     this.panel.webview.html = this.html();
     this.panel.onDidDispose(() => this.dispose(), null, this.disposables);
+    this.context = new ContextController((m) => this.post(m), () => this.panel.visible);
+    this.disposables.push(this.context, this.panel.onDidChangeViewState(() => this.context.panelVisibilityChanged()));
     this.panel.webview.onDidReceiveMessage((m) => this.onMessage(m as WebviewToHost), null, this.disposables);
     store.on('change', this.onStoreChange);
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
@@ -378,6 +383,7 @@ export class DashboardPanel implements vscode.Disposable {
         this.sendState();
         this.sendDefinitions(true);
         this.sendSkills(true);
+        this.context.reset();
         if (this.pendingSelect) {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
@@ -501,6 +507,11 @@ export class DashboardPanel implements vscode.Disposable {
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
+      case 'contextView':
+      case 'contextAction':
+        // Validated field by field, and every id re-resolved in a fresh scan, by the controller.
+        this.context.onMessage(m);
+        break;
     }
   }
 

@@ -33,9 +33,11 @@ export interface UiState {
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens' | 'requests';
   /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
   sidebarWidth?: number;
+  /** Context section: folder, tab and selection (checked again when read). */
+  context?: import('./components/Context').ContextUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'context'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {
