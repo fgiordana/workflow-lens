@@ -33,11 +33,11 @@ test('package.json: every declared command is registered, and every command used
   // settings the code reads are declared
   const settings = Object.keys(pkg.contributes.configuration.properties).map((k) => k.replace(/^workflowLens\./, ''));
   const data = [...sources('src/data'), ...sources('src/host')].map(read).join('\n');
-  for (const k of all(/get<[^>]+>\('([A-Za-z]+)'/g, data)) assert.ok(settings.includes(k), `setting ${k}`);
+  for (const k of all(/get<[^>]+>\('([A-Za-z.]+)'/g, data)) assert.ok(settings.includes(k), `setting ${k}`);
   // and the README's settings table lists exactly them
   const readme = read('README.md');
   const table = readme.slice(readme.indexOf('## Settings'));
-  assert.deepEqual(sorted(all(/^\| `workflowLens\.([A-Za-z]+)` \|/gm, table)), sorted(settings));
+  assert.deepEqual(sorted(all(/^\| `workflowLens\.([A-Za-z.]+)` \|/gm, table)), sorted(settings));
 });
 
 test('protocol: the host and the webview use the same message names, in both directions', () => {
@@ -51,8 +51,9 @@ test('protocol: the host and the webview use the same message names, in both dir
   assert.ok(toHost.length > 5);
   assert.deepEqual(sorted(all(/case '([A-Za-z]+)':/g, panel)), toHost, 'panel.ts handles every declared message, and only those');
   for (const t of toHost) assert.ok(new RegExp(`type: '${t}'`).test(webview), `the webview sends '${t}'`);
-  // host -> webview: each one is posted by the host and handled by the webview (a section may
-  // post and listen in its own modules: the Context section's controller and component)
+  // host -> webview: each one is posted by the host and handled by the webview (the sessions hub
+  // posts its views through the panel, and a section may post and listen in its own modules: the
+  // Context section's controller and component)
   const toWebview = types('HostToWebview');
   const host = sources('src/host').map(read).join('\n');
   for (const t of toWebview) {

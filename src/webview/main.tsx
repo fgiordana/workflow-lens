@@ -18,6 +18,8 @@ import type {
   StandaloneAgentView,
   TaskRef,
 } from '../shared/protocol';
+import type { SessionsView } from '../shared/sessions';
+import type { SpendView } from '../shared/spend';
 import { runAgentRef, sameRef } from '../shared/protocol';
 import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
@@ -35,6 +37,8 @@ import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
 import { TaskPanel, type TaskEvents, type TaskOutput, type TaskOutputFull } from './components/TaskPanel';
+import { LiveSessionList, LiveSessionPanel, LiveSessionsOverview, findLiveSession } from './components/LiveSessions';
+import { SpendPanel, SpendSide } from './components/Spend';
 import { loadUiState, post, saveUiState, type UiState } from './vscode';
 import './styles.css';
 
@@ -64,6 +68,10 @@ function App() {
   const appRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now());
   const [skew, setSkew] = useState(0);
+  // Sessions of every project and the all-projects spend (sent by the host apart from `state`).
+  const [liveView, setLiveView] = useState<SessionsView | null>(null);
+  const [spendView, setSpendView] = useState<SpendView | null>(null);
+  const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
 
   const setUi = useCallback((p: Partial<UiState>) => {
     setUiRaw((u) => {
@@ -113,12 +121,29 @@ function App() {
         else if (section === 'agents') setUi({ section, ...(m.ref ? { agentRef: m.ref } : {}) });
         else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline' });
         else setUi({ section });
+      } else if (m.type === 'liveSessions') {
+        setLiveView(m.view && Array.isArray(m.view.live) ? m.view : null);
+      } else if (m.type === 'spend') {
+        setSpendView(m.view && Array.isArray(m.view.days) ? m.view : null);
+      } else if (m.type === 'selectSession') {
+        if (typeof m.sessionId === 'string') setUi({ section: 'sessions', liveSession: m.sessionId });
       }
     };
     window.addEventListener('message', onMsg);
     post({ type: 'ready' });
     return () => window.removeEventListener('message', onMsg);
   }, [setUi]);
+
+  // The host reads closed sessions and the all-projects spend only while their section is shown.
+  useEffect(() => {
+    const onVis = () => setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+  const watchSessions = visible && ui.section === 'sessions';
+  useEffect(() => post({ type: 'watchSessions', on: watchSessions }), [watchSessions]);
+  const spendRange = visible && ui.section === 'spend' ? (ui.spendRange ?? 30) : null;
+  useEffect(() => post({ type: 'watchSpend', range: spendRange }), [spendRange]);
 
   // Live clock (only matters while something runs).
   useEffect(() => {
@@ -156,10 +181,11 @@ function App() {
       else if (ui.section === 'tasks' && ui.task) setUi({ task: null });
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
       else if (ui.section === 'skills' && ui.skill) setUi({ skill: null });
+      else if (ui.section === 'sessions' && ui.liveSession) setUi({ liveSession: null });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
@@ -179,9 +205,21 @@ function App() {
     agents: agents.filter((a) => a.status === 'running').length,
     defs: 0,
     skills: 0,
+    // The Sessions badge counts sessions waiting for you.
+    sessions: liveView?.waitingCount ?? 0,
+    spend: 0,
     context: 0,
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length, context: 0 };
+  const total: Record<Section, number> = {
+    runs: runs.length,
+    tasks: tasks.length,
+    agents: agents.length,
+    defs: defs.length,
+    skills: skills.length,
+    sessions: liveView?.live.length ?? 0,
+    spend: 0,
+    context: 0,
+  };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
     const def = defForType(defs, type);
@@ -268,6 +306,44 @@ function App() {
       <Empty icon="organization" title="No agents yet">
         Agents Claude starts with the Agent tool (outside workflows) appear here, foreground and background.
       </Empty>
+    );
+  } else if (ui.section === 'sessions') {
+    const sel = findLiveSession(liveView, ui.liveSession);
+    list = <LiveSessionList view={liveView} ui={ui} now={clock} onUi={setUi} onSelect={(id) => setUi({ liveSession: id })} />;
+    main = sel ? (
+      <LiveSessionPanel
+        session={sel}
+        now={clock}
+        costLoading={!!liveView?.costLoading}
+        runs={runs}
+        agents={agents}
+        tasks={tasks}
+        onBack={() => setUi({ liveSession: null })}
+        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline' })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+        onTask={(task) => setUi({ section: 'tasks', task })}
+      />
+    ) : (
+      <LiveSessionsOverview
+        view={liveView}
+        now={clock}
+        ui={ui}
+        onUi={setUi}
+        onSelect={(id) => setUi({ liveSession: id })}
+        missing={!!ui.liveSession && !!liveView?.closed}
+      />
+    );
+  } else if (ui.section === 'spend') {
+    list = <SpendSide view={spendView} ui={ui} onUi={setUi} />;
+    main = (
+      <SpendPanel
+        view={spendView}
+        ui={ui}
+        onUi={setUi}
+        onSession={(id) => setUi({ section: 'sessions', liveSession: id })}
+        knownRun={(id) => runs.some((r) => r.runId === id)}
+        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline' })}
+      />
     );
   } else if (ui.section === 'context') {
     list = <ContextList ui={ui} onUi={setUi} />;
