@@ -10,14 +10,27 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { AgentDetail, AgentStatus, AgentSummary, PhaseView, RunStatus, RunView } from '../shared/protocol';
+import type { AgentDetail, AgentRef, AgentStatus, AgentSummary, PhaseView, RunStatus, RunView } from '../shared/protocol';
 import { addTokens, emptyTokens } from '../shared/protocol';
+import { DEFAULT_PRICES, emptyCost, sumCosts, type PriceTable } from '../shared/pricing';
 import { AgentAccumulator } from './agent';
 import { JsonlTail } from './jsonl';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const RUN_ID_RE = /^wf_[a-z0-9-]{6,}$/;
+/** Journal keys ("v2:<hash>", or an agent id) are only used as map keys; bound them anyway. */
+const AGENT_KEY_RE = /^[^\u0000-\u001f]{1,256}$/;
+
+/** Validates an untrusted (webview) agent reference. The caller must still resolve it in the store. */
+export function parseAgentRef(x: unknown): AgentRef | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const o = x as Record<string, unknown>;
+  if (o.scope === 'run' && typeof o.runId === 'string' && RUN_ID_RE.test(o.runId) && typeof o.agentKey === 'string' && AGENT_KEY_RE.test(o.agentKey)) {
+    return { scope: 'run', runId: o.runId, agentKey: o.agentKey };
+  }
+  return undefined;
+}
 
 /** Claude Code's project folder name: absolute path with non-alphanumerics replaced by '-'. */
 export const projectSlug = (workspacePath: string) => workspacePath.replace(/[^a-zA-Z0-9]/g, '-');
@@ -30,8 +43,19 @@ export interface StoreOptions {
   workspaceRoot?: string;
   stallMinutes?: number;
   historyDays?: number;
+  /** Price table for cost estimates (default: DEFAULT_PRICES). */
+  pricing?: PriceTable;
   now?: () => number;
 }
+
+/** Everything the views need, computed once per refresh generation. */
+export interface StoreSnapshot {
+  runs: RunView[];
+  generation: number;
+}
+
+/** A cached snapshot is also recomputed after this long, because statuses depend on the clock (stalled). */
+const SNAPSHOT_TTL_MS = 5000;
 
 export interface ScriptMeta {
   name?: string;
@@ -145,23 +169,54 @@ const listDir = (p: string): string[] => {
   }
 };
 
+interface SnapshotCache {
+  value: StoreSnapshot;
+  at: number;
+  byId: Map<string, RunView>;
+}
+
 export class WorkflowStore extends EventEmitter {
   private runs = new Map<string, RunRecord>();
   private watchers: fs.FSWatcher[] = [];
   private timer?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
   private now: () => number;
+  private generation = 0;
+  private snap?: SnapshotCache;
 
   constructor(private opts: StoreOptions) {
     super();
     this.now = opts.now ?? Date.now;
   }
 
-  setOptions(opts: Partial<StoreOptions>) {
-    this.opts = { ...this.opts, ...opts };
+  private get prices(): PriceTable {
+    return this.opts.pricing ?? DEFAULT_PRICES;
+  }
+
+  /**
+   * Applies new options. A pricing-only change re-prices the loaded transcripts in place;
+   * anything else reloads from disk. Emits 'change' and returns true when the views changed.
+   */
+  setOptions(opts: Partial<StoreOptions>): boolean {
+    const prev = this.opts;
+    const next = { ...prev, ...opts };
+    const key = (o: StoreOptions) => JSON.stringify({ ...o, pricing: undefined, now: undefined });
+    this.opts = next;
+    if (key(prev) === key(next)) {
+      if (JSON.stringify(prev.pricing ?? null) === JSON.stringify(next.pricing ?? null)) return false;
+      for (const rec of this.runs.values()) for (const a of rec.agents.values()) a.acc.reprice(this.prices);
+      this.generation++;
+      this.emit('change');
+      return true;
+    }
+    const running = !!this.timer;
     this.runs.clear();
+    this.generation++;
     this.stop();
-    this.start();
+    if (running) this.start();
+    else this.refresh();
+    this.emit('change');
+    return true;
   }
 
   /** Begin watching. Emits 'change' (debounced) when anything changes. */
@@ -193,6 +248,8 @@ export class WorkflowStore extends EventEmitter {
     this.watchers = [];
     if (this.timer) clearInterval(this.timer);
     if (this.debounce) clearTimeout(this.debounce);
+    this.timer = undefined;
+    this.debounce = undefined;
   }
 
   dispose() {
@@ -205,6 +262,13 @@ export class WorkflowStore extends EventEmitter {
     this.debounce = setTimeout(() => {
       if (this.refresh()) this.emit('change');
     }, delay);
+  }
+
+  /** Refreshes now (the Refresh command); emits 'change' when anything changed. */
+  refreshNow(): boolean {
+    const changed = this.refresh();
+    if (changed) this.emit('change');
+    return changed;
   }
 
   private projectDirs(): string[] {
@@ -249,6 +313,7 @@ export class WorkflowStore extends EventEmitter {
         changed = true;
       }
     }
+    if (changed) this.generation++;
     return changed;
   }
 
@@ -311,7 +376,7 @@ export class WorkflowStore extends EventEmitter {
           /* ignore */
         }
       }
-      for (const e of rec.journal.readNew() as Json[]) this.applyJournal(rec, e);
+      for (const e of rec.journal.readNew().entries as Json[]) this.applyJournal(rec, e);
       changed = true;
     }
     // Agent transcripts
@@ -320,13 +385,13 @@ export class WorkflowStore extends EventEmitter {
       let a = rec.agents.get(call.agentId);
       const file = path.join(rec.runDir, `agent-${call.agentId}.jsonl`);
       if (!a) {
-        a = { tail: new JsonlTail(file), acc: new AgentAccumulator(this.opts.workspaceRoot), file, mtime: 0, meta: readJson(path.join(rec.runDir, `agent-${call.agentId}.meta.json`)) };
+        a = { tail: new JsonlTail(file), acc: new AgentAccumulator(this.opts.workspaceRoot, this.prices), file, mtime: 0, meta: readJson(path.join(rec.runDir, `agent-${call.agentId}.meta.json`)) };
         rec.agents.set(call.agentId, a);
       }
       const m = statMtime(file);
       if (m !== a.mtime) {
         a.mtime = m;
-        for (const e of a.tail.readNew()) a.acc.ingest(e);
+        for (const e of a.tail.readNew().entries) a.acc.ingest(e);
         if (!a.meta) a.meta = readJson(path.join(rec.runDir, `agent-${call.agentId}.meta.json`));
         changed = true;
       }
@@ -463,6 +528,7 @@ export class WorkflowStore extends EventEmitter {
       lastActivity: acc?.lastAt,
       toolCalls: acc?.toolCalls ?? 0,
       tokens: acc?.tokens ?? emptyTokens(),
+      cost: acc?.costEstimate ?? emptyCost(),
       lastAction: acc?.lastAction ?? (progress?.lastToolName ? `${progress.lastToolName}` : undefined),
       cached: status === 'cached',
     };
@@ -516,6 +582,7 @@ export class WorkflowStore extends EventEmitter {
       error: final && typeof final.error === 'string' ? final.error : undefined,
       totals: {
         tokens,
+        cost: sumCosts(agents.map((a) => a.cost)),
         toolCalls,
         agentsDone: agents.filter((a) => a.status === 'done' || a.status === 'cached').length,
         agentsTotal: Math.max(agents.length, typeof rec.final?.agentCount === 'number' ? rec.final.agentCount : 0),
@@ -523,19 +590,35 @@ export class WorkflowStore extends EventEmitter {
     };
   }
 
-  getRuns(): RunView[] {
+  /**
+   * The current views, cached per refresh generation (the tree, status bar, badge, dashboard
+   * and ticker all read it). Treat the result as immutable.
+   */
+  getSnapshot(): StoreSnapshot {
+    const now = this.now();
+    if (this.snap && this.snap.value.generation === this.generation && now - this.snap.at < SNAPSHOT_TTL_MS && now >= this.snap.at) return this.snap.value;
     const order: Record<RunStatus, number> = { running: 0, stalled: 1, failed: 2, stopped: 3, completed: 4, unknown: 5 };
-    return [...this.runs.values()]
+    const runs = [...this.runs.values()]
       .map((r) => this.view(r))
       .sort((a, b) => order[a.status] - order[b.status] || (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
+    const value: StoreSnapshot = { runs, generation: this.generation };
+    this.snap = { value, at: now, byId: new Map(runs.map((r) => [r.runId, r])) };
+    return value;
+  }
+
+  getRuns(): RunView[] {
+    return this.getSnapshot().runs;
   }
 
   getRun(runId: string): RunView | undefined {
-    const r = this.runs.get(runId);
-    return r && this.view(r);
+    this.getSnapshot();
+    return this.snap?.byId.get(runId);
   }
 
-  getAgentDetail(runId: string, key: string): AgentDetail | null {
+  /** Full detail of one agent; null when the reference does not resolve. */
+  getAgentDetail(ref: AgentRef): AgentDetail | null {
+    const runId = ref.runId;
+    const key = ref.agentKey;
     const rec = this.runs.get(runId);
     const c = rec?.calls.get(key);
     if (!rec || !c) return null;
@@ -544,7 +627,7 @@ export class WorkflowStore extends EventEmitter {
     const a = c.agentId ? rec.agents.get(c.agentId) : undefined;
     return {
       ...s,
-      runId,
+      ref: { scope: 'run', runId, agentKey: key },
       transcriptPath: a?.file,
       prompt: a?.acc.prompt ?? [],
       activity: a?.acc.activity.map((x) => ({ ...x })) ?? [],
@@ -553,6 +636,11 @@ export class WorkflowStore extends EventEmitter {
       images: a?.acc.getImages() ?? [],
       result: c.hasResult ? c.result : undefined,
     };
+  }
+
+  /** Transcript file of a resolved agent reference. */
+  transcriptFor(ref: AgentRef): string | undefined {
+    return this.paths(ref.runId)?.transcript(ref.agentKey);
   }
 
   /** Paths for host commands. */

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ActivityItem, AgentDetail } from '../../shared/protocol';
 import { totalTokens } from '../../shared/protocol';
-import { fmtAgo, fmtClock, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { Markdown, ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, toolIcon } from './common';
+import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
 
 type Tab = UiState['inspectorTab'];
 
@@ -43,10 +44,11 @@ export function Inspector(props: { detail: AgentDetail | null; loading: boolean;
             <span>{AGENT_STATUS[d.status].label}</span>
             {d.startedAt && <span>{fmtDuration(end - d.startedAt)}</span>}
             {d.model && <span class="mono">{d.model}</span>}
+            <CostBadge cost={d.cost} />
             {d.status === 'running' && d.lastActivity && <span>active {fmtAgo(now - d.lastActivity)}</span>}
           </div>
         </div>
-        <button class="icon-btn" title="Open raw transcript" onClick={() => post({ type: 'openTranscript', runId: d.runId, agentKey: d.key })}>
+        <button class="icon-btn" title="Open raw transcript" onClick={() => post({ type: 'openTranscript', ref: d.ref })}>
           <Icon name="go-to-file" />
         </button>
         <button class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
@@ -227,17 +229,29 @@ function Images({ detail: d }: { detail: AgentDetail }) {
 function Tokens({ detail: d }: { detail: AgentDetail }) {
   const t = d.tokens;
   const total = totalTokens(t) || 1;
-  const rows: Array<[string, number, string, string]> = [
-    ['Cache read', t.cacheRead, 'tone-bg-ok', 'Prompt tokens served from the prompt cache'],
-    ['Cache write', t.cacheWrite, 'tone-bg-warn', 'Prompt tokens written to the cache'],
-    ['Input', t.input, 'tone-bg-muted', 'Uncached prompt tokens'],
-    ['Output', t.output, 'tone-bg-run', 'Generated tokens (includes thinking)'],
+  const showCost = useShowCost() && !!d.cost;
+  const p = d.cost?.parts;
+  const usd = (v?: number) => (v ? fmtCost({ usd: v, unpricedTokens: 0 }) : '–');
+  const rows: Array<[string, number, string, string, number | undefined]> = [
+    ['Cache read', t.cacheRead, 'tone-bg-ok', 'Prompt tokens served from the prompt cache', p?.cacheRead],
+    ['Cache write', t.cacheWrite, 'tone-bg-warn', 'Prompt tokens written to the cache (5-minute and 1-hour writes are priced separately)', p?.cacheWrite],
+    ['Input', t.input, 'tone-bg-muted', 'Uncached prompt tokens', p?.input],
+    ['Output', t.output, 'tone-bg-run', 'Generated tokens (includes thinking)', p?.output],
   ];
   return (
     <div class="tokens">
       <div class="token-total">
         <span class="stat-value">{fmtTokens(totalTokens(t))}</span>
         <span class="muted">total tokens across {d.toolCalls} tool calls</span>
+        {showCost && (
+          <>
+            <span class="grow" />
+            <span class="stat-value" title={costTitle(d.cost)}>
+              {fmtCost(d.cost)}
+            </span>
+            <span class="muted">est.</span>
+          </>
+        )}
       </div>
       <div class="token-stack">
         {rows.map(([, v, cls, tip]) => (
@@ -245,21 +259,41 @@ function Tokens({ detail: d }: { detail: AgentDetail }) {
         ))}
       </div>
       <table class="token-table">
-        {rows.map(([label, v, cls, tip]) => (
+        {rows.map(([label, v, cls, tip, cost]) => (
           <tr title={tip}>
             <td>
               <span class={`swatch ${cls}`} /> {label}
             </td>
             <td class="num">{v.toLocaleString()}</td>
             <td class="num muted">{((v / total) * 100).toFixed(1)}%</td>
+            {showCost && <td class="num">{usd(cost)}</td>}
           </tr>
         ))}
+        {showCost && !!p?.webSearch && (
+          <tr title="Web search tool: $10 per 1,000 searches">
+            <td>Web search</td>
+            <td />
+            <td />
+            <td class="num">{usd(p.webSearch)}</td>
+          </tr>
+        )}
         <tr>
           <td class="muted">of which thinking</td>
           <td class="num">{t.thinking.toLocaleString()}</td>
           <td />
+          {showCost && <td />}
         </tr>
       </table>
+      {showCost && d.cost.byModel.length > 0 && (
+        <>
+          <div class="muted small-caps cost-head">By model</div>
+          <CostTable cost={d.cost} />
+          <p class="muted cost-note">
+            Estimate at Anthropic API list prices, including fast mode and US-only inference premiums when the transcript reports them. Not your plan, invoice or
+            negotiated rates; override prices with the <code>workflowLens.pricing</code> setting.
+          </p>
+        </>
+      )}
     </div>
   );
 }

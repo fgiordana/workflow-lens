@@ -66,8 +66,8 @@
     getState: () => state,
     setState: (s) => { state = s; },
     postMessage: (m) => {
-      if (m.type === 'ready') send({ type: 'state', runs, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, now: Date.now() });
-      if (m.type === 'selectAgent' && m.agentKey) setTimeout(() => send({ type: 'agentDetail', runId: m.runId, detail: (fx.details[m.runId] || {})[m.agentKey] || null }), 10);
+      if (m.type === 'ready') send({ type: 'state', runs, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, showCost: q.get('cost') !== 'off', now: Date.now() });
+      if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
     },
   });
   const s = document.createElement('script');
