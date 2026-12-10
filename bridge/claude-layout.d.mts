@@ -28,6 +28,9 @@ export function projectSkillsDir(root: string): string;
 export function pluginSkillsDir(pluginRoot: string): string;
 export const SKILL_FILE: 'SKILL.md';
 export function skillFileOf(skillDir: string): string;
+export function userWorkflowsDir(configDir: string): string;
+export function projectWorkflowsDir(root: string): string;
+export const SAVED_WORKFLOW_FILE_RE: RegExp;
 
 export function sessionTranscript(projectDir: string, sessionId: string): string;
 export function sessionDirOf(projectDir: string, sessionId: string): string;
@@ -45,6 +48,7 @@ export function finalStatePath(sessionDir: string, runId: string): string;
 export function scriptsDirOf(sessionDir: string): string;
 export function isRunScript(name: string, runId: string): boolean;
 export function scriptBaseName(name: string, runId: string): string;
+export function parseRunScriptName(name: string): { name: string; runId: string } | undefined;
 export function listSessionDirs(projectDir: string): string[];
 export function listRunIds(sessionDir: string): string[];
 export function findRunScript(sessionDir: string, runId: string): string | undefined;

@@ -18,6 +18,8 @@ import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
 import type { SessionsHub } from './sessions';
 import { ContextController } from './context';
+import type { LibraryModel } from './library';
+import { parseLibraryAction } from '../shared/library';
 import { CodeController } from './code';
 
 export interface PanelSelect {
@@ -49,6 +51,8 @@ export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
   /** Sessions across projects and spend (set by the extension); the panel forwards their messages. */
   static sessions?: SessionsHub;
+  /** The Workflows section's Library (set once at activation). */
+  static library?: LibraryModel;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
   private selected?: AgentRef;
@@ -74,6 +78,10 @@ export class DashboardPanel implements vscode.Disposable {
   private requests?: { ref: AgentRef; reader: RequestsReader; limit: number; last: string; prices: unknown; timer?: NodeJS.Timeout };
   /** The Context section (instruction files, memory, effective settings): computed only while it is open. */
   private readonly context: ContextController;
+  /** The Library is shown in the webview; the last view sent. */
+  private libraryShown = false;
+  private lastLibraryJson = '';
+  private pendingCompare?: [string, string];
 
   static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, skills: SkillsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
@@ -110,6 +118,12 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
+    const library = DashboardPanel.library;
+    if (library) {
+      this.disposables.push(library.onDidChange(() => this.sendLibrary(false)), { dispose: () => library.setVisible(false) });
+      // The Library is scanned only while it is on screen (not while the panel is behind another tab).
+      this.panel.onDidChangeViewState((e) => library.setVisible(this.libraryShown && e.webviewPanel.visible), null, this.disposables);
+    }
     // The Code section's data comes from its controller (computed only while a Code tab shows).
     const code = CodeController.instance;
     if (code) this.disposables.push(code.attach({ post: (u) => this.post({ type: 'code', ...u }), visible: () => this.panel.visible, onDidChangeVisibility: this.panel.onDidChangeViewState }));
@@ -136,6 +150,25 @@ export class DashboardPanel implements vscode.Disposable {
       return;
     }
     this.post({ type: 'select', ...sel });
+  }
+
+  /** Shows the comparison of two runs. */
+  compare(runIds: [string, string]) {
+    if (!this.ready) {
+      this.pendingCompare = runIds;
+      return;
+    }
+    this.post({ type: 'compare', runIds });
+  }
+
+  /** The Library, while the webview shows it, when it changed. */
+  private sendLibrary(force: boolean) {
+    const view = this.libraryShown ? DashboardPanel.library?.view() : undefined;
+    if (!this.ready || !view) return;
+    const json = JSON.stringify(view);
+    if (!force && json === this.lastLibraryJson) return;
+    this.lastLibraryJson = json;
+    this.post({ type: 'library', view });
   }
 
   private onStoreChange = () => this.scheduleState(300);
@@ -396,6 +429,11 @@ export class DashboardPanel implements vscode.Disposable {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
         }
+        if (this.pendingCompare) {
+          this.post({ type: 'compare', runIds: this.pendingCompare });
+          this.pendingCompare = undefined;
+        }
+        this.sendLibrary(true);
         break;
       case 'selectRun': {
         const id = typeof m.runId === 'string' && RUN_ID_RE.test(m.runId) ? m.runId : undefined;
@@ -526,6 +564,42 @@ export class DashboardPanel implements vscode.Disposable {
         // Validated field by field, and every id re-resolved in a fresh scan, by the controller.
         this.context.onMessage(m);
         break;
+      // Block 5: stop tasks and agents, the Library, comparing runs. Only validated ids go on; the
+      // commands resolve them again (store, latest Library scan) and confirm.
+      case 'stopTask': {
+        const ref = parseTaskRef(m);
+        if (ref) void vscode.commands.executeCommand('workflowLens.stopTask', ref);
+        break;
+      }
+      case 'stopAgent': {
+        const ref = parseAgentRef({ scope: 'session', sessionId: (m as { sessionId?: unknown }).sessionId, agentId: (m as { agentId?: unknown }).agentId });
+        if (ref) void vscode.commands.executeCommand('workflowLens.stopAgent', ref);
+        break;
+      }
+      case 'libraryVisible': {
+        const lib = DashboardPanel.library;
+        const on = m.visible === true;
+        this.libraryShown = false;
+        lib?.setVisible(on && this.panel.visible); // scans when it becomes visible
+        this.libraryShown = on;
+        this.sendLibrary(true);
+        break;
+      }
+      case 'libraryAction': {
+        const a = parseLibraryAction(m);
+        if (a) void vscode.commands.executeCommand('workflowLens.libraryAction', a.action, a.scriptId, a.otherId);
+        break;
+      }
+      case 'compareRuns':
+        if (run) void vscode.commands.executeCommand('workflowLens.compareRuns', run.runId);
+        break;
+      case 'diffRuns': {
+        const ids = (m as { runIds?: unknown }).runIds;
+        if (Array.isArray(ids) && ids.length === 2 && ids.every((x) => typeof x === 'string' && RUN_ID_RE.test(x)) && (m.what === 'result' || m.what === 'logs')) {
+          void vscode.commands.executeCommand('workflowLens.diffRuns', ids[0], ids[1], m.what);
+        }
+        break;
+      }
       case 'code':
         // Validated and re-resolved by the controller (parseCodeRequest).
         CodeController.instance?.onMessage(m);

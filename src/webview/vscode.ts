@@ -43,6 +43,11 @@ export interface UiState {
   spendTable?: boolean;
   /** Context section: folder, tab and selection (checked again when read). */
   context?: import('./components/Context').ContextUi;
+  /** Workflows section: the run list or the Library, and the Library's selected workflow name. */
+  runsView?: 'runs' | 'library';
+  libraryName?: string | null;
+  /** Workflows section: the two runs being compared (A, B), or none. */
+  compare?: [string, string] | null;
   /** Code section: the tab and what is selected in it. */
   code?: CodeUi;
 }
@@ -61,6 +66,8 @@ export const loadUiState = (): UiState => {
   if (!SECTIONS.includes(s.section)) s.section = 'runs';
   if (typeof s.sidebarWidth !== 'number' || !Number.isFinite(s.sidebarWidth) || s.sidebarWidth <= 0) delete s.sidebarWidth;
   if (s.spendRange !== 7 && s.spendRange !== 30 && s.spendRange !== 90) delete s.spendRange;
+  if (s.runsView !== 'library') delete s.runsView;
+  if (s.compare && !(Array.isArray(s.compare) && s.compare.length === 2 && s.compare.every((x) => typeof x === 'string'))) s.compare = null;
   if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
   return s;
 };

@@ -17,6 +17,10 @@ export const MAX_TTL_MS: number;
 export const DONE_CODES: readonly string[];
 export const FAILED_CODES: readonly string[];
 export const REJECT_CODES: readonly string[];
+export const BG_TASK_RE: RegExp;
+export const BG_AGENT_RE: RegExp;
+export const MAX_ARGS_BYTES: number;
+export const MAX_ARGS_LINE: number;
 
 export function projectSlug(p: string): string;
 export function safeName(s: unknown): string;
@@ -26,6 +30,8 @@ export function lensDir(configDir: string): string;
 export function keyPath(configDir: string): string;
 export function claimsDir(configDir: string): string;
 export function acksPath(root: string): string;
+export function argsPath(configDir: string, id: string): string;
+export function safePath(p: unknown): boolean;
 
 export function openSafe(file: string, flags: number, mode?: number, opts?: { allowLinks?: boolean }): number;
 export function safeDir(base: string, parts: string[], create?: boolean): string;
@@ -51,6 +57,10 @@ export interface RequestFields {
   workflowName: string;
   scriptPath: string;
   taskId: string;
+  /** The id of the args file (restart / run with args), or ''. */
+  argsFile: string;
+  /** The SHA-256 (hex) of the args file's bytes, or ''. */
+  argsSha: string;
   requestedAt: string;
   expiresAt: string;
 }
@@ -86,6 +96,11 @@ export function claimAckKey(c: Record<string, unknown> | null | undefined): Buff
 export function pruneClaims(configDir: string, now?: number): void;
 
 export function validScriptPath(p: unknown, o: { projectsDir: string; project: string; sessionId: string; runId: string }): boolean;
+export function savedWorkflowKind(p: unknown, o: { root?: string; configDir?: string }): 'project' | 'user' | undefined;
+export function formatArgs(text: string): string;
+export function writeArgs(configDir: string, text: string, now?: number): { id: string; sha: string; file: string };
+export function removeArgs(configDir: string, id: string): boolean;
+export function checkArgs(configDir: string, id: string, sha: string): string | undefined;
 export function scriptExists(p: string): boolean;
 export function samePath(a: string, b: string): boolean;
 export function inWindow(r: { requestedAt: string; expiresAt: string }, now: number): boolean;
@@ -97,12 +112,17 @@ export interface DeliveredRequest {
   name: string;
   scriptPath: string;
   taskId: string;
+  /** The verified args file, or ''. */
+  argsPath?: string;
+  /** run: where the saved workflow is ('project' | 'user'), else ''. */
+  saved?: string;
 }
 export function checkRequest(
   r: RequestFields,
-  ctx: { projectsDir: string; exists?: (p: string) => boolean },
+  ctx: { projectsDir: string; root?: string; configDir?: string; exists?: (p: string) => boolean },
 ): { ok: true; req: DeliveredRequest } | { ok: false; code: string };
 export function shellQuote(s: string): string;
+export const ARGS_NOTE: (file: string) => string;
 export function instruction(reqs: DeliveredRequest[], ackScript: string): string;
 
 export interface HookEnv {
