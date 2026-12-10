@@ -6,6 +6,8 @@ import type { ActivityItem, CostEstimate, FileTouch, ImageRef, PromptPart, Token
 import type { PriceTable } from '../shared/pricing';
 import { clipText as clip } from './clip';
 import { CostAccumulator, toUsageRecord } from './cost';
+import { SkillTracker } from './skills';
+import { approxTokens } from '../shared/skills';
 
 const MAX_ACTIVITY = 300;
 const MAX_IO = 3000;
@@ -91,6 +93,8 @@ export function describeTool(name: string, input: Json, rel: (p: string) => stri
       return `Agent: ${s(i.description)}`;
     case 'ToolSearch':
       return `ToolSearch ${s(i.query)}`;
+    case 'Skill':
+      return `Skill loaded: ${s(i.skill).trim().replace(/^\//, '').slice(0, 200) || '(unnamed)'}`;
     default: {
       const j = JSON.stringify(i);
       return `${name}${j && j !== '{}' ? ` ${j.slice(0, 100)}` : ''}`;
@@ -127,6 +131,8 @@ export class AgentAccumulator {
   private readonly cost: CostAccumulator;
   private files = new Map<string, FileTouch>();
   private images = new Map<string, ImageRef>();
+  /** Skills the agent loaded (Skill tool calls). */
+  readonly skills = new SkillTracker();
 
   constructor(private readonly workspaceRoot?: string, prices?: PriceTable) {
     this.cost = new CostAccumulator(prices);
@@ -185,9 +191,22 @@ export class AgentAccumulator {
       if (this.firstAt === undefined || at < this.firstAt) this.firstAt = at;
       if (this.lastAt === undefined || at > this.lastAt) this.lastAt = at;
     }
+    if (this.skills.ingest(e) && e.isMeta === true && typeof e.sourceToolUseID === 'string') this.skillLoaded(e.sourceToolUseID);
     const msg = e.message;
     if (e.type === 'user' && msg) this.onUser(msg, at);
     else if (e.type === 'assistant' && msg) this.onAssistant(msg, at);
+  }
+
+  /** A Skill call's body was read: its feed item gets the approximate tokens. */
+  private skillLoaded(toolUseId: string) {
+    const u = this.skills.uses.find((x) => x.toolUseId === toolUseId);
+    if (u?.chars === undefined) return;
+    for (let i = this.activity.length - 1; i >= Math.max(0, this.activity.length - 200); i--) {
+      const item = this.activity[i];
+      if (item.id !== toolUseId || !item.skill) continue;
+      item.skill = { ...item.skill, tokens: approxTokens(u.chars) };
+      return;
+    }
   }
 
   private push(item: ActivityItem) {
@@ -266,6 +285,10 @@ export class AgentAccumulator {
           inputText = String(input);
         }
         const item: ActivityItem = { id: String(b.id ?? `u${this.activityTotal}`), at, kind: 'tool', tool: name, title, input: clip(inputText, MAX_IO), pending: true };
+        if (name === 'Skill' && typeof input.skill === 'string' && input.skill.trim()) {
+          const args = typeof input.args === 'string' && input.args.trim() ? clip(input.args.trim(), 2000) : undefined;
+          item.skill = { name: input.skill.trim().replace(/^\//, '').slice(0, 200), args };
+        }
         this.pending.set(item.id, item);
         this.pendingInfo.set(item.id, pendingMeta(item.id, name, input, at, messageId));
         this.push(item);

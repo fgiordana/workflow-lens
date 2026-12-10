@@ -100,6 +100,8 @@ export interface AgentSummary {
   attempts?: AgentAttempt[];
   /** Agents this agent spawned with the Agent tool (session-scoped; see AgentRef). */
   children?: AgentSummary[];
+  /** The skills it loaded (every attempt), oldest first. */
+  skills?: SkillUse[];
 }
 
 export type TaskKind = 'bash' | 'monitor' | 'other';
@@ -169,6 +171,8 @@ export interface SessionView {
   taskCount: number;
   /** The transcript is still being read (large files load progressively); totals are partial. */
   loading?: boolean;
+  /** Skills the main conversation loaded (Claude's Skill calls and the user's /<name> commands). */
+  skills?: SkillUse[];
 }
 
 export interface RunView {
@@ -232,6 +236,8 @@ export interface ActivityItem {
   /** Tool duration (tool_use -> tool_result). */
   durationMs?: number;
   pending?: boolean;
+  /** A Skill call: the skill, its arguments and the approximate tokens of the body it loaded. */
+  skill?: { name: string; args?: string; tokens?: number };
 }
 
 export interface FileTouch {
@@ -365,9 +371,118 @@ export interface DefRef {
   name: string;
 }
 
+// ---------------------------------------------------------------- skills
+
+/**
+ * Where a skill comes from, in Claude Code's precedence order (project wins). `listed`: a skill
+ * the latest session offered that has no folder and no plugin prefix (bundled with Claude Code,
+ * from managed settings, or a folder removed or renamed since that session loaded it).
+ */
+export type SkillSource = 'project' | 'user' | 'plugin' | 'listed';
+
+/**
+ * One time a skill was loaded: Claude called the Skill tool (`claude`), the user typed /<name>
+ * (`user`), or Claude Code attached it to the user's prompt by itself (`auto`).
+ */
+export interface SkillUse {
+  name: string;
+  by: 'claude' | 'user' | 'auto';
+  at?: number;
+  /** Approximate tokens of the skill body that was loaded (characters / 4). */
+  tokens?: number;
+  /** Their estimated cost at the input price of the model that loaded it; undefined when unknown or unpriced. */
+  usd?: number;
+  /** The Skill call failed (for example an unknown skill). */
+  failed?: boolean;
+}
+
+/** Who used a skill: a session's main conversation, a workflow agent (or one nested under it), or an agent outside workflows. */
+export interface SkillUser {
+  kind: 'session' | 'run' | 'agent';
+  sessionId: string;
+  runId?: string;
+  /** In a run: the journal key, or '@<agentId>' for an agent nested under a workflow agent. */
+  agentKey?: string;
+  /** Agents outside workflows (and nested ones). */
+  agentId?: string;
+  label: string;
+  /** The run's name or the session's title. */
+  context?: string;
+  count: number;
+  lastAt?: number;
+}
+
+/** How a skill was used in the tracked sessions. */
+export interface SkillUsage {
+  /** Activations by Claude (Skill tool calls that did not fail). */
+  claude: number;
+  /** Activations by the user (/<name>). */
+  user: number;
+  /** Loaded by Claude Code with the user's prompt, without a Skill call or a command. */
+  auto: number;
+  /** Skill calls that failed. */
+  failed: number;
+  lastAt?: number;
+  /** Approximate tokens loaded, over every use. */
+  tokens: number;
+  /** Their estimated cost (input price of the model that loaded them). */
+  usd: number;
+  /** Some loads came from a model without a known price (not in usd). */
+  unpriced: boolean;
+  /** Who used it, most recent first (bounded). */
+  users: SkillUser[];
+}
+
+/** A skill: a folder with a SKILL.md (markdown with YAML frontmatter), or one the latest session listed. */
+export interface SkillDefinition {
+  /** Stable, opaque identity: a hash of the source and the folder (or the name, without one). */
+  id: string;
+  /** The name Claude Code uses: the folder name (`<plugin>:<folder>` for plugin skills). */
+  name: string;
+  /** The frontmatter `name`, when it differs from the folder name. */
+  title?: string;
+  description?: string;
+  source: SkillSource;
+  plugin?: string;
+  /** The skill folder. */
+  dir?: string;
+  /** Its SKILL.md. */
+  path?: string;
+  /** The folder as shown to the user (relative to the workspace, or with ~ for the home folder). */
+  display?: string;
+  /** A project or user skill the extension may open for editing or delete. */
+  editable: boolean;
+  /** A skill with the same name from a higher-precedence source (or an earlier folder) wins. */
+  shadowedBy?: SkillSource;
+  /** Listed by Claude Code in the latest session, but no folder was found. */
+  fromListingOnly?: boolean;
+  /** A latest session listing exists and does not name this skill (set only when there is a listing). */
+  notListed?: boolean;
+  /** Why Claude Code may not load it (invalid frontmatter, missing description). */
+  parseError?: string;
+  /** Other frontmatter fields (allowed-tools, argument-hint, …) as display strings. */
+  settings?: Array<[string, string]>;
+  /** The SKILL.md body (markdown), clipped. */
+  body?: string;
+  bodyLength?: number;
+  /** Files in the folder besides SKILL.md (relative paths, names only, bounded). */
+  files?: string[];
+  /** How many files the folder has besides SKILL.md (counted up to a bound). */
+  fileCount?: number;
+  filesTruncated?: boolean;
+  usage?: SkillUsage;
+}
+
+/** A reference to one skill: the host resolves `id` strictly; source and name are for display. */
+export interface SkillRef {
+  id: string;
+  source: SkillSource;
+  name: string;
+}
+
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills';
 
 export interface TaskRef {
   sessionId: string;
@@ -404,8 +519,10 @@ export type HostToWebview =
    * `projectScope`: a workspace is open, so project subagents can be created.
    */
   | { type: 'definitions'; defs: AgentDefinition[]; projectScope: boolean }
-  /** Reveal something chosen in the tree: a run (and agent), an agent, a task, or a definition. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef };
+  /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
+  | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
+  /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -426,7 +543,10 @@ export type WebviewToHost =
   | { type: 'copy'; text: string }
   /** Subagent management; the host re-resolves the definition and asks for confirmation itself. */
   | { type: 'defAction'; action: 'new' | 'refresh' }
-  | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string };
+  | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
+  /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
+  | { type: 'skillAction'; action: 'new' | 'refresh' }
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

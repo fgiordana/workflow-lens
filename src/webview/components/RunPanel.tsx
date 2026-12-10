@@ -1,4 +1,4 @@
-import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView } from '../../shared/protocol';
+import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView, SkillDefinition, SkillRef, SkillUse } from '../../shared/protocol';
 import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { bridgeBadge } from '../../shared/bridge';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
@@ -9,6 +9,7 @@ import { ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
 import { costTitle, useShowCost } from './Cost';
+import { SkillChips } from './Skills';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -22,6 +23,9 @@ export function RunPanel(props: {
   onSelectAgent: (key: string | null) => void;
   /** The run's logs and result, which the host sends apart from the state (see RunView.logs). */
   output?: RunOutput | null;
+  /** The known skills, and how to show one (links from the skills the run's agents loaded). */
+  skills?: SkillDefinition[];
+  onSkill?: (r: SkillRef) => void;
 }) {
   const { run: r, now, ui } = props;
   // A host that still sends logs and result inline (the preview) works too.
@@ -36,6 +40,7 @@ export function RunPanel(props: {
   const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
   const hasResult = !!r.hasResult || result !== undefined || !!r.error;
   const showCost = useShowCost();
+  const skillUses = runSkillUses(r);
   return (
     <section class="run">
       <header class="run-header">
@@ -52,6 +57,11 @@ export function RunPanel(props: {
           <span class="muted">session {r.sessionId.slice(0, 8)}</span>
           {r.startedAt && <span class="muted">started {fmtClock(r.startedAt)}</span>}
           {r.status === 'stalled' && r.lastActivity && <span class="tone-warn">no activity for {fmtDuration(now - r.lastActivity)}</span>}
+          {skillUses.length > 0 && (
+            <span class="run-skills" aria-label="Skills the run's agents loaded">
+              <span class="muted">skills</span> <SkillChips uses={skillUses} skills={props.skills} onSkill={props.onSkill} max={8} />
+            </span>
+          )}
         </div>
         <div class="stats">
           <Stat label="Elapsed" value={elapsed} sub={r.endedAt ? 'final' : undefined} />
@@ -248,6 +258,12 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
   );
 }
 
+/** Every skill load of a run's agents (superseded attempts and nested agents included). */
+const runSkillUses = (r: RunView): SkillUse[] => {
+  const all = (a: AgentSummary): SkillUse[] => [...(a.skills ?? []), ...(a.children ?? []).flatMap(all)];
+  return [...r.agents, ...(r.superseded ?? [])].flatMap(all);
+};
+
 /** Agents spawned by a workflow agent (and by those), with their nesting depth. */
 const nestedOf = (a: AgentSummary, depth = 1): Array<{ agent: AgentSummary; depth: number }> =>
   (a.children ?? []).flatMap((c) => [{ agent: c, depth }, ...nestedOf(c, depth + 1)]);
@@ -269,6 +285,7 @@ function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span
           <span class="tl-label">
             <AgentIcon status={a.status} />
             <span class="ellipsis">{a.label}</span>
+            <SkillChips uses={a.skills} max={2} />
           </span>
           <span class="num muted" title="Run time in the earlier launch">{ran || '–'}</span>
           <span class="num">{a.toolCalls || '–'}</span>
@@ -293,6 +310,7 @@ function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span
           {props.depth ? <Icon name="indent" class="muted" /> : null}
           <AgentIcon status={a.status} />
           <span class="ellipsis">{a.label}</span>
+          <SkillChips uses={a.skills} max={2} />
         </span>
         <span class="num">{a.startedAt ? fmtDuration(end - start) : '–'}</span>
         <span class="num">{a.toolCalls || '–'}</span>

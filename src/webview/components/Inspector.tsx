@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import type { ActivityItem, AgentDetail } from '../../shared/protocol';
+import type { ActivityItem, AgentDetail, SkillDefinition, SkillRef } from '../../shared/protocol';
 import { totalTokens } from '../../shared/protocol';
 import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { activitySignal, optionId, uniqueKeys } from '../a11y';
@@ -8,6 +8,7 @@ import { Markdown, ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, toolIcon } from './common';
 import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
+import { SkillChips, skillRefFor } from './Skills';
 
 type Tab = UiState['inspectorTab'];
 
@@ -22,6 +23,9 @@ export function Inspector(props: {
   full?: boolean;
   /** Opens the subagent definition of an agent type, when there is one. */
   onAgentType?: (type: string) => void;
+  /** The known skills, and how to show one (links from the skills the agent loaded). */
+  skills?: SkillDefinition[];
+  onSkill?: (r: SkillRef) => void;
 }) {
   const { detail: d, now, tab } = props;
   const cls = `inspector ${props.full ? 'full' : ''}`;
@@ -78,6 +82,7 @@ export function Inspector(props: {
             {d.model && <span class="mono">{d.model}</span>}
             <CostBadge cost={d.cost} />
             {d.status === 'running' && d.lastActivity && <span>active {fmtAgo(now - d.lastActivity)}</span>}
+            <SkillChips uses={d.skills} skills={props.skills} onSkill={props.onSkill} max={6} />
           </div>
         </div>
         <button class="icon-btn" title="Open raw transcript" aria-label="Open raw transcript" onClick={() => post({ type: 'openTranscript', ref: d.ref })}>
@@ -104,7 +109,7 @@ export function Inspector(props: {
         ))}
       </nav>
       <div class="insp-body" id="insp-panel" role="tabpanel" aria-labelledby={`insp-tab-${tab}`}>
-        {tab === 'activity' && <Activity key={agentKey} detail={d} now={now} />}
+        {tab === 'activity' && <Activity key={agentKey} detail={d} now={now} skills={props.skills} onSkill={props.onSkill} />}
         {tab === 'prompt' &&
           (d.prompt.length ? (
             d.prompt.map((p, i) => <PromptPart key={`${agentKey}:${i}`} label={p.label} text={p.text} initiallyOpen={i === d.prompt.length - 1} />)
@@ -157,7 +162,7 @@ function LatestMessage({ detail: d }: { detail: AgentDetail }) {
   );
 }
 
-function Activity({ detail: d, now }: { detail: AgentDetail; now: number }) {
+function Activity({ detail: d, now, skills, onSkill }: { detail: AgentDetail; now: number; skills?: SkillDefinition[]; onSkill?: (r: SkillRef) => void }) {
   const [showThinking, setShowThinking] = useState(false);
   // Expanded rows, by stable item key: they stay with their item as the window slides.
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -187,7 +192,16 @@ function Activity({ detail: d, now }: { detail: AgentDetail; now: number }) {
       <div class="activity" ref={ref} onScroll={onScroll} onWheel={onWheel}>
         {!rows.length && <Empty icon="loading~spin" title="Waiting for activity…" />}
         {rows.map(({ item, key }) => (
-          <ActivityRow key={key} item={item} bodyId={optionId('act', key)} open={expanded.has(key)} onToggle={() => toggle(key)} now={now} />
+          <ActivityRow
+            key={key}
+            item={item}
+            bodyId={optionId('act', key)}
+            open={expanded.has(key)}
+            onToggle={() => toggle(key)}
+            now={now}
+            skill={item.skill && onSkill && skills ? skillRefFor(skills, item.skill.name) : undefined}
+            onSkill={onSkill}
+          />
         ))}
       </div>
     </div>
@@ -196,8 +210,10 @@ function Activity({ detail: d, now }: { detail: AgentDetail; now: number }) {
 
 const KIND_LABEL: Record<ActivityItem['kind'], string> = { tool: 'Tool call', text: 'Message', thinking: 'Thinking' };
 
-function ActivityRow({ item: a, bodyId, open, onToggle, now }: { item: ActivityItem; bodyId: string; open: boolean; onToggle: () => void; now: number }) {
+function ActivityRow(props: { item: ActivityItem; bodyId: string; open: boolean; onToggle: () => void; now: number; skill?: SkillRef; onSkill?: (r: SkillRef) => void }) {
+  const { item: a, bodyId, open, onToggle, now } = props;
   const icon = a.kind === 'text' ? 'comment' : a.kind === 'thinking' ? 'lightbulb' : toolIcon(a.tool);
+  const sk = a.kind === 'tool' ? a.skill : undefined;
   const expandable = !!(a.input || a.output);
   const shown = open && expandable;
   const head = (
@@ -208,6 +224,16 @@ function ActivityRow({ item: a, bodyId, open, onToggle, now }: { item: ActivityI
         title={a.pending ? `${a.tool ?? 'Tool'}: running` : a.kind === 'tool' ? (a.tool ?? KIND_LABEL.tool) : KIND_LABEL[a.kind]}
       />
       <span class="act-title">{a.kind === 'text' ? <em>{a.title}</em> : a.title}</span>
+      {sk?.args && (
+        <span class="muted ellipsis act-args" title={sk.args}>
+          {sk.args}
+        </span>
+      )}
+      {sk?.tokens !== undefined && (
+        <span class="muted num" title="Approximate size of the skill body that was loaded (characters / 4)">
+          ~{fmtTokens(sk.tokens)} tok
+        </span>
+      )}
       {a.isError && <span class="chip tone-err">error</span>}
       {a.durationMs !== undefined && a.durationMs > 1500 && <span class="muted num">{fmtDuration(a.durationMs)}</span>}
       <span class="muted num act-time" title={fmtClock(a.at)}>
@@ -216,7 +242,7 @@ function ActivityRow({ item: a, bodyId, open, onToggle, now }: { item: ActivityI
     </>
   );
   return (
-    <div class={`act act-${a.kind} ${a.isError ? 'act-error' : ''} ${shown ? 'open' : ''}`}>
+    <div class={`act act-${a.kind} ${sk ? 'act-skill' : ''} ${a.isError ? 'act-error' : ''} ${shown ? 'open' : ''}`}>
       {expandable ? (
         <button type="button" class="act-head" aria-expanded={shown} aria-controls={shown ? bodyId : undefined} onClick={onToggle}>
           {head}
@@ -226,6 +252,11 @@ function ActivityRow({ item: a, bodyId, open, onToggle, now }: { item: ActivityI
       )}
       {shown && (
         <div class="act-body" id={bodyId}>
+          {sk && props.skill && props.onSkill && (
+            <button type="button" class="link" onClick={() => props.onSkill!(props.skill!)}>
+              <Icon name="mortar-board" /> Show the skill {sk.name}
+            </button>
+          )}
           {a.kind !== 'tool' && a.output && <Markdown text={a.output} />}
           {a.kind === 'tool' && a.input && (
             <>

@@ -7,12 +7,14 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
 import { RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE, parseAgentRef, runStateView, type WorkflowStore } from '../data/store';
 import { readOutputTail } from '../data/output';
 import type { ControlClient } from './control';
 import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
+import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
+import type { SkillsModel } from './skills';
 
 export interface PanelSelect {
   section?: Section;
@@ -21,6 +23,7 @@ export interface PanelSelect {
   ref?: AgentRef;
   task?: TaskRef;
   def?: DefRef;
+  skill?: SkillRef;
 }
 
 /** Validates an untrusted task reference (the caller still resolves it in the store). */
@@ -50,12 +53,13 @@ export class DashboardPanel implements vscode.Disposable {
   private lastDetailJson = '';
   private lastOutput = '';
   private lastDefsJson = '';
+  private lastSkillsJson = '';
 
-  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, roots: vscode.Uri[], select?: PanelSelect) {
+  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, skills: SkillsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
       DashboardPanel.current.panel.reveal(undefined, false);
     } else {
-      DashboardPanel.current = new DashboardPanel(ctx, store, control, defs, roots);
+      DashboardPanel.current = new DashboardPanel(ctx, store, control, defs, skills, roots);
     }
     if (select) DashboardPanel.current.select(select);
     return DashboardPanel.current;
@@ -66,6 +70,7 @@ export class DashboardPanel implements vscode.Disposable {
     private readonly store: WorkflowStore,
     private readonly control: ControlClient,
     private readonly defs: DefinitionsModel,
+    private readonly skills: SkillsModel,
     roots: vscode.Uri[],
   ) {
     this.panel = vscode.window.createWebviewPanel('workflowLens.dashboard', 'Workflow Lens', vscode.ViewColumn.Active, {
@@ -81,6 +86,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
+    this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -148,6 +154,16 @@ export class DashboardPanel implements vscode.Disposable {
     if (!force && json === this.lastDefsJson) return;
     this.lastDefsJson = json;
     this.post({ type: 'definitions', defs, projectScope: !!this.defs.scope.workspaceRoot });
+  }
+
+  /** Skills change rarely (folders, plugins, the session listing): sent only when they differ. */
+  private sendSkills(force: boolean) {
+    if (!this.ready) return;
+    const skills = this.skills.list();
+    const json = JSON.stringify(skills);
+    if (!force && json === this.lastSkillsJson) return;
+    this.lastSkillsJson = json;
+    this.post({ type: 'skills', skills, projectScope: !!this.skills.scope.workspaceRoot });
   }
 
   /** The selected run's logs and result, when they changed (they only change with its final file). */
@@ -250,6 +266,7 @@ export class DashboardPanel implements vscode.Disposable {
         this.ready = true;
         this.sendState();
         this.sendDefinitions(true);
+        this.sendSkills(true);
         if (this.pendingSelect) {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
@@ -324,6 +341,13 @@ export class DashboardPanel implements vscode.Disposable {
           if (ref) void vscode.commands.executeCommand(m.action === 'open' ? 'workflowLens.openAgentDefinition' : 'workflowLens.deleteAgentDefinition', ref);
           else void vscode.window.showWarningMessage('Workflow Lens: that subagent reference is not valid; nothing was done.');
         }
+        break;
+      }
+      case 'skillAction': {
+        // The same for skills: only a validated reference goes on, resolved again by the command.
+        const a = parseSkillAction(m);
+        if (!a) void vscode.window.showWarningMessage('Workflow Lens: that skill reference is not valid; nothing was done.');
+        else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
         break;
       }
     }

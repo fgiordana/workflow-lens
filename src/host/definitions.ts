@@ -18,89 +18,42 @@ import {
   scanDefinitionFiles,
   validateAgentName,
   validateDescription,
-  type DefinitionScope,
+  type AgentListing,
   type ModelChoice,
 } from '../data/definitions';
-import { projectSlug, type WorkflowStore } from '../data/store';
+import type { WorkflowStore } from '../data/store';
+import { SourceModel, modelScope, realDirIfLinked, workspaceFolderOf, type ModelScope, type WatchSpec } from './sourceModel';
 import { appendCostTable, escapeMd } from './tree';
 
-export interface DefinitionsScopeOptions extends DefinitionScope {
-  /** Project slug whose latest session's agent listing is merged in. */
-  project?: string;
-}
+export type DefinitionsScopeOptions = ModelScope;
 
-const RESCAN_DELAY_MS = 250;
-
-export class DefinitionsModel implements vscode.Disposable {
-  private files: AgentDefinition[] = [];
-  private defs: AgentDefinition[] = [];
-  private key = '';
-  private listingKey = '';
-  private watchers: vscode.Disposable[] = [];
-  private userWatcherOn = false;
-  private timer?: NodeJS.Timeout;
-  private usageCache?: { snap: unknown; usage: Map<string, DefUsage> };
-  /**
-   * Names deleted from here, hidden from the listing-only entries while the latest listing
-   * comes from the same session (it loaded them before the delete and still names them).
-   */
-  private deleted?: { sessionId: string; names: Set<string> };
-  private readonly emitter = new vscode.EventEmitter<void>();
-  /** Fires when the definitions (not their usage) change. */
-  readonly onDidChange = this.emitter.event;
-
-  constructor(
-    private readonly store: WorkflowStore,
-    private scopeOf: () => DefinitionsScopeOptions,
-  ) {
-    store.on('change', this.onStore);
-    this.watch();
-    this.scan();
-  }
-
-  dispose() {
-    this.store.off('change', this.onStore);
-    if (this.timer) clearTimeout(this.timer);
-    this.watchers.forEach((w) => w.dispose());
-    this.emitter.dispose();
-  }
-
-  get scope(): DefinitionsScopeOptions {
-    return this.scopeOf();
-  }
-
-  /** After a settings change (the Claude config dir may have moved). */
-  reconfigure() {
-    this.watchers.forEach((w) => w.dispose());
-    this.watchers = [];
-    this.userWatcherOn = false;
-    this.watch();
-    this.scan();
-  }
-
-  /** Re-reads every definition file (cheap: a few dozen small files). */
-  scan() {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
-    this.files = scanDefinitionFiles(this.scope);
-    if (!this.userWatcherOn) this.watchUserDir();
-    this.merge();
-  }
-
-  /** Current definitions, without usage. */
-  list(): AgentDefinition[] {
-    return this.defs;
-  }
-
-  /** How each agent type was used in the tracked sessions (cached per store snapshot). */
-  usage(): Map<string, DefUsage> {
-    const snap = this.store.getSnapshot();
-    if (this.usageCache?.snap !== snap) this.usageCache = { snap, usage: usageByAgentType(snap.agents, snap.runs) };
-    return this.usageCache.usage;
+/** The definition files, the latest session's agent listing and the agents' usage. */
+export class DefinitionsModel extends SourceModel<AgentDefinition, Map<string, DefUsage>, AgentListing> {
+  constructor(store: WorkflowStore, scopeOf: () => DefinitionsScopeOptions) {
+    super(store, scopeOf, {
+      read: scanDefinitionFiles,
+      listing: (st, project) => st.agentListing(project),
+      merge: (files, listing, hideListed) => mergeDefinitions(files, listing, { hideListed }),
+      usage: (snap) => usageByAgentType(snap.agents, snap.runs),
+      watches: (scope) => {
+        const out: WatchSpec[] = [];
+        const folder = workspaceFolderOf(scope);
+        if (folder) {
+          out.push([folder, '.claude/agents/**/*.md'], [folder, '.claude/agents'], [folder, '.claude/settings*.json']); // settings: enabledPlugins
+          // A symlinked agents folder (shared between repositories) is watched at its real location.
+          const real = realDirIfLinked(agentsDir('project', scope));
+          if (real) out.push([real, '**/*.md']);
+        }
+        out.push([scope.configDir, 'agents'], [scope.configDir, 'settings.json'], [path.join(scope.configDir, 'plugins'), 'installed_plugins.json']);
+        // ~/.claude/agents/*.md once the folder exists (non-recursive, so ~/.claude/projects is not watched).
+        out.push([agentsDir('user', scope)!, '*.md']);
+        return out;
+      },
+    });
   }
 
   listWithUsage(): AgentDefinition[] {
-    return withUsage(this.defs, this.usage());
+    return withUsage(this.list(), this.usage());
   }
 
   /**
@@ -108,79 +61,7 @@ export class DefinitionsModel implements vscode.Disposable {
    * when exactly one definition matches. Undefined when the reference is missing or ambiguous.
    */
   find(ref: DefLookup): AgentDefinition | undefined {
-    return resolveDef(this.defs, ref);
-  }
-
-  /** After a definition file was deleted from here: keep the stale listing from bringing it back. */
-  forgetListed(name: string) {
-    const l = this.store.agentListing(this.scope.project);
-    if (!l) return;
-    if (this.deleted?.sessionId !== l.sessionId) this.deleted = { sessionId: l.sessionId, names: new Set() };
-    this.deleted.names.add(name);
-    this.merge();
-  }
-
-  private merge() {
-    const scope = this.scope;
-    const l = this.store.agentListing(scope.project);
-    this.listingKey = l ? `${l.sessionId}:${l.listing.version}` : '';
-    if (this.deleted && this.deleted.sessionId !== l?.sessionId) this.deleted = undefined; // a newer session: its listing is current
-    const defs = mergeDefinitions(this.files, l?.listing, { hideListed: this.deleted?.names });
-    const key = JSON.stringify(defs);
-    if (key === this.key) return;
-    this.key = key;
-    this.defs = defs;
-    this.emitter.fire();
-  }
-
-  private onStore = () => {
-    const l = this.store.agentListing(this.scope.project);
-    if ((l ? `${l.sessionId}:${l.listing.version}` : '') !== this.listingKey) this.merge();
-  };
-
-  private schedule = () => {
-    if (this.timer) return;
-    this.timer = setTimeout(() => this.scan(), RESCAN_DELAY_MS);
-  };
-
-  private watchPattern(base: string | vscode.WorkspaceFolder, glob: string) {
-    const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(typeof base === 'string' ? vscode.Uri.file(base) : base, glob));
-    w.onDidCreate(this.schedule);
-    w.onDidChange(this.schedule);
-    w.onDidDelete(this.schedule);
-    this.watchers.push(w);
-  }
-
-  private watch() {
-    const scope = this.scope;
-    const folder = scope.workspaceRoot ? vscode.workspace.workspaceFolders?.find((f) => f.uri.fsPath === scope.workspaceRoot) : undefined;
-    if (folder) {
-      this.watchPattern(folder, '.claude/agents/**/*.md');
-      this.watchPattern(folder, '.claude/agents');
-      this.watchPattern(folder, '.claude/settings*.json'); // enabledPlugins
-      // A symlinked agents folder (shared between repositories) is watched at its real location.
-      const dir = agentsDir('project', scope)!;
-      try {
-        const real = fs.realpathSync(dir);
-        if (real !== path.resolve(dir)) this.watchPattern(real, '**/*.md');
-      } catch {
-        /* no project agents folder yet */
-      }
-    }
-    if (fs.existsSync(scope.configDir)) {
-      this.watchPattern(scope.configDir, 'agents'); // the folder appearing or going away
-      this.watchPattern(scope.configDir, 'settings.json');
-      if (fs.existsSync(path.join(scope.configDir, 'plugins'))) this.watchPattern(path.join(scope.configDir, 'plugins'), 'installed_plugins.json');
-    }
-    this.watchUserDir();
-  }
-
-  /** Watches ~/.claude/agents/*.md once the folder exists (non-recursive, so ~/.claude/projects is not watched). */
-  private watchUserDir() {
-    const dir = agentsDir('user', this.scope)!;
-    if (!fs.existsSync(dir)) return;
-    this.watchPattern(dir, '*.md');
-    this.userWatcherOn = true;
+    return resolveDef(this.list(), ref);
   }
 }
 
@@ -518,5 +399,5 @@ export function registerDefinitionCommands(ctx: vscode.ExtensionContext, model: 
 
 /** The scope of the definitions for the current workspace and settings. */
 export function definitionsScope(workspaceRoot: string | undefined, projectsDir: string): DefinitionsScopeOptions {
-  return { workspaceRoot, configDir: path.dirname(projectsDir), project: workspaceRoot ? projectSlug(workspaceRoot) : undefined };
+  return modelScope(workspaceRoot, path.dirname(projectsDir));
 }

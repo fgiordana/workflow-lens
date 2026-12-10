@@ -38,11 +38,31 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s
 type FileSource = 'project' | 'user' | 'plugin';
 
 /**
+ * An opaque id: `prefix` + 16 hex digits of a hash of the source and the file (or folder), or of
+ * the name when there is none. A file keeps its id when its frontmatter name changes.
+ */
+export function opaqueId(prefix: string, source: string, file: string | undefined, name: string): string {
+  return `${prefix}${crypto.createHash('sha256').update(`${source}\0${file ? `f:${file}` : `n:${name}`}`).digest('hex').slice(0, 16)}`;
+}
+
+/**
  * A definition's id: a hash of its source and file, or of its name when it has no file. A file
  * keeps its id when its frontmatter name changes; two files with the same name differ.
  */
 export function definitionId(source: DefSource, file: string | undefined, name: string): string {
-  return `d${crypto.createHash('sha256').update(`${source}\0${file ? `f:${file}` : `n:${name}`}`).digest('hex').slice(0, 16)}`;
+  return opaqueId('d', source, file, name);
+}
+
+/** Ids unique within a list: a repeated base id gets a `-<n>` suffix. */
+export function uniqueIds<T extends { id: string }>(items: T[], idOf: (x: T) => string): void {
+  const ids = new Set<string>();
+  for (const d of items) {
+    const base = idOf(d);
+    let id = base;
+    for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
+    ids.add(id);
+    d.id = id;
+  }
 }
 
 // ---------------------------------------------------------------- frontmatter (YAML subset)
@@ -289,16 +309,22 @@ export const AGENT_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const MODEL_CHOICES = ['inherit', 'sonnet', 'opus', 'haiku'] as const;
 export type ModelChoice = (typeof MODEL_CHOICES)[number];
 
-/** Why a name cannot be used for a new definition, or undefined when it can. */
-export function validateAgentName(name: unknown): string | undefined {
+/**
+ * Why a name cannot be used for a new definition (or skill), or undefined when it can. The rule
+ * (lowercase letters, digits and hyphens) also keeps the name a single, safe path segment.
+ */
+export function validateAgentName(name: unknown, example = 'code-reviewer'): string | undefined {
   if (typeof name !== 'string' || !name) return 'Enter a name.';
   if (name.length > 64) return 'Use at most 64 characters.';
-  if (!AGENT_NAME_RE.test(name)) return 'Use lowercase letters, digits and hyphens, starting and ending with a letter or digit (for example code-reviewer).';
+  if (!AGENT_NAME_RE.test(name)) return `Use lowercase letters, digits and hyphens, starting and ending with a letter or digit (for example ${example}).`;
   return undefined;
 }
 
-export function validateDescription(d: unknown): string | undefined {
-  if (typeof d !== 'string' || !d.trim()) return 'Describe when Claude should use this subagent: Claude reads the description to decide when to delegate.';
+const DESCRIBE_SUBAGENT = 'Describe when Claude should use this subagent: Claude reads the description to decide when to delegate.';
+
+/** Why a one-line description cannot be used (`empty` is the message for a blank one), or undefined. */
+export function validateDescription(d: unknown, empty = DESCRIBE_SUBAGENT): string | undefined {
+  if (typeof d !== 'string' || !d.trim()) return empty;
   if (/[\u0000-\u001f\u007f]/.test(d)) return 'Use a single line (no line breaks or control characters).';
   if (d.length > 1024) return `Use at most 1024 characters (${d.length} now).`;
   return undefined;
@@ -426,12 +452,35 @@ function toolList(v: unknown): string[] | undefined | Error {
   return new Error('must be a list or a comma-separated string');
 }
 
-const text = (v: unknown): string | undefined | Error => {
+/** A frontmatter value as text (numbers and booleans too), or an Error for lists and mappings. */
+export const frontmatterText = (v: unknown): string | undefined | Error => {
   if (v === undefined || v === null) return undefined;
   if (typeof v === 'string') return v.trim() || undefined;
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
   return new Error('must be text');
 };
+const text = frontmatterText;
+
+/** Collects field problems: `field(key, value)` returns the value, or records why it is invalid. */
+export function fieldReader(problems: string[]) {
+  return <T>(key: string, v: T | Error | undefined): T | undefined => {
+    if (v instanceof Error) {
+      problems.push(`"${key}" ${v.message}`);
+      return undefined;
+    }
+    return v;
+  };
+}
+
+/** The frontmatter keys not in `known`, as display strings (nested values as "(nested settings)"), bounded. */
+export function frontmatterSettings(data: Record<string, unknown>, known: ReadonlySet<string>): Array<[string, string]> | undefined {
+  const settings: Array<[string, string]> = [];
+  for (const [k, v] of Object.entries(data)) {
+    if (known.has(k) || settings.length >= 30) continue;
+    settings.push([clip(k, 60), v === COMPLEX ? '(nested settings)' : Array.isArray(v) ? clip(v.map(String).join(', '), 300) : clip(String(v), 300)]);
+  }
+  return settings.length ? settings : undefined;
+}
 
 const KNOWN_KEYS = new Set(['name', 'description', 'model', 'tools', 'disallowedTools', 'color']);
 
@@ -439,13 +488,7 @@ const KNOWN_KEYS = new Set(['name', 'description', 'model', 'tools', 'disallowed
 export function definitionFromText(content: string, file: string, source: FileSource, plugin?: string): AgentDefinition {
   const fm = parseFrontmatter(content);
   const problems: string[] = fm.error ? [fm.error] : [];
-  const field = <T>(key: string, v: T | Error | undefined): T | undefined => {
-    if (v instanceof Error) {
-      problems.push(`"${key}" ${v.message}`);
-      return undefined;
-    }
-    return v;
-  };
+  const field = fieldReader(problems);
   const d = fm.data;
   const base = path.basename(file).replace(/\.md$/i, '');
   const rawName = field('name', text(d.name));
@@ -455,11 +498,7 @@ export function definitionFromText(content: string, file: string, source: FileSo
     if (!description) problems.push('Missing required field "description".');
   }
   const short = rawName ?? base;
-  const settings: Array<[string, string]> = [];
-  for (const [k, v] of Object.entries(d)) {
-    if (KNOWN_KEYS.has(k) || settings.length >= 30) continue;
-    settings.push([clip(k, 60), v === COMPLEX ? '(nested settings)' : Array.isArray(v) ? clip(v.map(String).join(', '), 300) : clip(String(v), 300)]);
-  }
+  const settings = frontmatterSettings(d, KNOWN_KEYS);
   const color = field('color', text(d.color));
   const name = plugin ? `${plugin}:${short}` : short;
   return {
@@ -475,7 +514,7 @@ export function definitionFromText(content: string, file: string, source: FileSo
     path: file,
     editable: source === 'project' || source === 'user',
     parseError: problems.length ? clip(problems.join(' '), 600) : undefined,
-    settings: settings.length ? settings : undefined,
+    settings,
     prompt: fm.body ? clip(fm.body, MAX_PROMPT) : undefined,
     promptLength: fm.body.length || undefined,
   };
@@ -544,7 +583,8 @@ export function agentsDir(source: 'project' | 'user', scope: DefinitionScope): s
   return scope.workspaceRoot ? projectAgentsDir(scope.workspaceRoot) : undefined;
 }
 
-function readJsonFile(p: string, maxBytes = 4 * 1024 * 1024): Json {
+/** A small JSON file, or undefined when missing, too big or not JSON. */
+export function readJsonFile(p: string, maxBytes = 4 * 1024 * 1024): Json {
   try {
     const st = fs.statSync(p);
     if (!st.isFile() || st.size > maxBytes) return undefined;
@@ -580,17 +620,39 @@ export function splitPluginKey(key: string): { plugin: string; marketplace?: str
   return { plugin, marketplace };
 }
 
-const isDir = (p: string) => {
+export const isDir = (p: string) => {
   try {
     return fs.statSync(p).isDirectory();
   } catch {
     return false;
   }
 };
-const inside = (root: string, p: string) => {
+/** True when `p` is `root` or inside it (lexically: resolve symbolic links first where that matters). */
+export const inside = (root: string, p: string) => {
   const rel = path.relative(root, p);
   return rel === '' || (!!rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
+
+/** The path shown to the user: relative to the workspace, or with ~ for the home folder. */
+export function displayPathOf(scope: DefinitionScope): (p: string) => string {
+  const home = scope.home ?? os.homedir();
+  return (p) => {
+    if (scope.workspaceRoot && inside(scope.workspaceRoot, p)) return path.relative(scope.workspaceRoot, p);
+    return home && inside(home, p) ? `~${path.sep}${path.relative(home, p)}` : p;
+  };
+}
+
+/** Paths a plugin manifest lists under `key` ("agents", "skills": a string or a list), resolved inside the plugin. */
+export function manifestPaths(root: string, key: string): string[] {
+  const manifest = readJsonFile(path.join(root, '.claude-plugin', 'plugin.json'), 1024 * 1024);
+  const v = manifest?.[key];
+  const list: unknown[] = typeof v === 'string' ? [v] : Array.isArray(v) ? v : [];
+  return list
+    .slice(0, 50)
+    .filter((rel): rel is string => typeof rel === 'string')
+    .map((rel) => path.resolve(root, rel))
+    .filter((p) => inside(root, p));
+}
 
 /** Install folder of each enabled plugin that can be found. */
 export function pluginRoots(scope: DefinitionScope): Array<{ key: string; plugin: string; root: string }> {
@@ -631,7 +693,8 @@ export function pluginRoots(scope: DefinitionScope): Array<{ key: string; plugin
       }
       candidates.push(path.join(mkt, 'plugins', parts.plugin));
     }
-    const root = candidates.find((c) => isDir(path.join(c, 'agents')) || isDir(path.join(c, '.claude-plugin')));
+    // A plugin root has a manifest folder, or (older layouts) the agents or skills it provides.
+    const root = candidates.find((c) => isDir(path.join(c, 'agents')) || isDir(path.join(c, 'skills')) || isDir(path.join(c, '.claude-plugin')));
     if (root) out.push({ key, plugin: parts.plugin, root });
   }
   return out;
@@ -640,12 +703,7 @@ export function pluginRoots(scope: DefinitionScope): Array<{ key: string; plugin
 /** Agent folders and files of a plugin: agents/ plus the manifest's "agents" paths (inside the plugin only). */
 function pluginAgentFiles(root: string): string[] {
   const files = new Set(markdownFiles(path.join(root, 'agents'), 2));
-  const manifest = readJsonFile(path.join(root, '.claude-plugin', 'plugin.json'), 1024 * 1024);
-  const extra = typeof manifest?.agents === 'string' ? [manifest.agents] : Array.isArray(manifest?.agents) ? manifest.agents : [];
-  for (const rel of extra.slice(0, 50)) {
-    if (typeof rel !== 'string') continue;
-    const p = path.resolve(root, rel);
-    if (!inside(root, p)) continue;
+  for (const p of manifestPaths(root, 'agents')) {
     if (p.endsWith('.md')) files.add(p);
     else for (const f of markdownFiles(p, 2)) files.add(f);
   }
@@ -655,11 +713,7 @@ function pluginAgentFiles(root: string): string[] {
 /** Reads the definition files of every source (no built-ins, no listing). */
 export function scanDefinitionFiles(scope: DefinitionScope): AgentDefinition[] {
   const out: AgentDefinition[] = [];
-  const home = scope.home ?? os.homedir();
-  const display = (p: string) => {
-    if (scope.workspaceRoot && inside(scope.workspaceRoot, p)) return path.relative(scope.workspaceRoot, p);
-    return home && inside(home, p) ? `~${path.sep}${path.relative(home, p)}` : p;
-  };
+  const display = displayPathOf(scope);
   const add = (d: AgentDefinition | undefined) => {
     if (d) out.push({ ...d, display: d.path ? display(d.path) : undefined });
   };
@@ -736,14 +790,7 @@ export function mergeDefinitions(files: AgentDefinition[], listing?: AgentListin
     }
   }
   // Ids: recomputed for every entry (files may come from elsewhere), unique within the list.
-  const ids = new Set<string>();
-  for (const d of all) {
-    const base = definitionId(d.source, d.path, d.name);
-    let id = base;
-    for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
-    ids.add(id);
-    d.id = id;
-  }
+  uniqueIds(all, (d) => definitionId(d.source, d.path, d.name));
   all.sort((a, b) => RANK[a.source] - RANK[b.source] || (a.path ?? '').localeCompare(b.path ?? ''));
   const winners = new Map<string, AgentDefinition>();
   for (const d of all) {
