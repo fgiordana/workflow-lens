@@ -1,6 +1,7 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
 import type { LibraryAction, LibraryView } from './library';
+import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
@@ -642,7 +643,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -698,7 +699,9 @@ export type HostToWebview =
   /** The Workflows section's Library (sent while it is shown, when it changes). */
   | { type: 'library'; view: LibraryView }
   /** Show the comparison of two runs (chosen with Compare with…). */
-  | { type: 'compare'; runIds: [string, string] };
+  | { type: 'compare'; runIds: [string, string] }
+  /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
+  | ({ type: 'code' } & CodeUpdate);
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -745,7 +748,9 @@ export type WebviewToHost =
   /** Pick a run to compare this one with (quick pick). */
   | { type: 'compareRuns'; runId: string }
   /** Open the diff editor on two runs' results or logs. */
-  | { type: 'diffRuns'; runIds: [string, string]; what: 'result' | 'logs' };
+  | { type: 'diffRuns'; runIds: [string, string]; what: 'result' | 'logs' }
+  /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
+  | ({ type: 'code' } & CodeRequest);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

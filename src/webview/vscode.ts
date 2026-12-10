@@ -1,4 +1,5 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { CodeUi } from '../shared/code';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -45,9 +46,11 @@ export interface UiState {
   libraryName?: string | null;
   /** Workflows section: the two runs being compared (A, B), or none. */
   compare?: [string, string] | null;
+  /** Code section: the tab and what is selected in it. */
+  code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {
@@ -63,6 +66,7 @@ export const loadUiState = (): UiState => {
   if (s.spendRange !== 7 && s.spendRange !== 30 && s.spendRange !== 90) delete s.spendRange;
   if (s.runsView !== 'library') delete s.runsView;
   if (s.compare && !(Array.isArray(s.compare) && s.compare.length === 2 && s.compare.every((x) => typeof x === 'string'))) s.compare = null;
+  if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
   return s;
 };
 export const saveUiState = (s: UiState) => api.setState(s);

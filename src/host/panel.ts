@@ -19,6 +19,7 @@ import type { SkillsModel } from './skills';
 import type { SessionsHub } from './sessions';
 import type { LibraryModel } from './library';
 import { parseLibraryAction } from '../shared/library';
+import { CodeController } from './code';
 
 export interface PanelSelect {
   section?: Section;
@@ -118,6 +119,9 @@ export class DashboardPanel implements vscode.Disposable {
       // The Library is scanned only while it is on screen (not while the panel is behind another tab).
       this.panel.onDidChangeViewState((e) => library.setVisible(this.libraryShown && e.webviewPanel.visible), null, this.disposables);
     }
+    // The Code section's data comes from its controller (computed only while a Code tab shows).
+    const code = CodeController.instance;
+    if (code) this.disposables.push(code.attach({ post: (u) => this.post({ type: 'code', ...u }), visible: () => this.panel.visible, onDidChangeVisibility: this.panel.onDidChangeViewState }));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -585,6 +589,10 @@ export class DashboardPanel implements vscode.Disposable {
         }
         break;
       }
+      case 'code':
+        // Validated and re-resolved by the controller (parseCodeRequest).
+        CodeController.instance?.onMessage(m);
+        break;
     }
   }
 

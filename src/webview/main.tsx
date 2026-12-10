@@ -26,6 +26,7 @@ import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
+import { CodeList, CodeMain, codeTotal, receiveCode, useCodeStore } from './components/Code';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
 import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from './components/Definitions';
@@ -68,6 +69,7 @@ function App() {
   const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
+  const code = useCodeStore();
   const appRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now());
   const [skew, setSkew] = useState(0);
@@ -134,6 +136,8 @@ function App() {
         setLibrary(m.view && Array.isArray(m.view.groups) ? m.view : null);
       } else if (m.type === 'compare') {
         if (Array.isArray(m.runIds) && m.runIds.length === 2) setUi({ section: 'runs', runsView: 'runs', compare: [m.runIds[0], m.runIds[1]], agentKey: null });
+      } else if (m.type === 'code') {
+        receiveCode(m);
       }
     };
     window.addEventListener('message', onMsg);
@@ -220,6 +224,7 @@ function App() {
     // The Sessions badge counts sessions waiting for you.
     sessions: liveView?.waitingCount ?? 0,
     spend: 0,
+    code: 0,
   };
   const total: Record<Section, number> = {
     runs: runs.length,
@@ -229,6 +234,7 @@ function App() {
     skills: skills.length,
     sessions: liveView?.live.length ?? 0,
     spend: 0,
+    code: codeTotal(code),
   };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
@@ -355,6 +361,20 @@ function App() {
         onSession={(id) => setUi({ section: 'sessions', liveSession: id })}
         knownRun={(id) => runs.some((r) => r.runId === id)}
         onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
+      />
+    );
+  } else if (ui.section === 'code') {
+    list = <CodeList ui={ui} onUi={setUi} now={clock} />;
+    main = (
+      <CodeMain
+        ui={ui}
+        onUi={setUi}
+        now={clock}
+        runs={runs}
+        agents={agents}
+        sessions={sessions}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
       />
     );
   } else if (ui.runsView === 'library') {
