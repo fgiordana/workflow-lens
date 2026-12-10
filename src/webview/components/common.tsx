@@ -1,4 +1,5 @@
-import type { AgentStatus, RunStatus } from '../../shared/protocol';
+import type { CSSProperties } from 'preact';
+import type { AgentStatus, RunStatus, TaskStatus } from '../../shared/protocol';
 
 export const RUN_STATUS: Record<RunStatus, { label: string; icon: string; tone: string }> = {
   running: { label: 'Running', icon: 'sync~spin', tone: 'run' },
@@ -18,9 +19,40 @@ export const AGENT_STATUS: Record<AgentStatus, { label: string; icon: string; to
   stopped: { label: 'Interrupted', icon: 'circle-slash', tone: 'muted' },
 };
 
+export const TASK_STATUS: Record<TaskStatus, { label: string; icon: string; tone: string; title: string }> = {
+  running: { label: 'Running', icon: 'loading~spin', tone: 'run', title: 'Still running' },
+  completed: { label: 'Completed', icon: 'pass-filled', tone: 'ok', title: 'Finished with exit code 0' },
+  failed: { label: 'Failed', icon: 'error', tone: 'err', title: 'Finished with a non-zero exit code' },
+  killed: { label: 'Stopped', icon: 'circle-slash', tone: 'muted', title: 'Stopped (TaskStop, or from the UI)' },
+  stopped: { label: 'Session ended', icon: 'debug-stop', tone: 'muted', title: "Didn't finish before its Claude Code session ended" },
+  expired: { label: 'Expired', icon: 'watch', tone: 'muted', title: 'The Monitor reached its timeout' },
+  unknown: { label: 'Not tracked', icon: 'question', tone: 'muted', title: 'The session is no longer running and no completion was recorded' },
+};
+
+export function TaskPill({ status }: { status: TaskStatus }) {
+  const s = TASK_STATUS[status];
+  return (
+    <span class={`pill tone-${s.tone}`} title={s.title}>
+      <Icon name={s.icon} />
+      {s.label}
+    </span>
+  );
+}
+
+/** A codicon. With a `title` it is a labelled image (status icons); without, it is decorative. */
 export function Icon({ name, class: cls, title }: { name: string; class?: string; title?: string }) {
   const [id, mod] = name.split('~');
-  return <i class={`codicon codicon-${id}${mod ? ` codicon-modifier-${mod}` : ''} ${cls ?? ''}`} title={title} aria-hidden={title ? undefined : 'true'} />;
+  const c = `codicon codicon-${id}${mod ? ` codicon-modifier-${mod}` : ''} ${cls ?? ''}`;
+  return title ? <i class={c} title={title} role="img" aria-label={title} /> : <i class={c} aria-hidden="true" />;
+}
+
+/**
+ * A status dot with its `title` as tooltip. It is announced as an image with that label, unless
+ * `decorative` (the same status is already in nearby text) or untitled.
+ */
+export function Dot({ class: cls, title, decorative, style }: { class?: string; title?: string; decorative?: boolean; style?: CSSProperties }) {
+  const c = `dot ${cls ?? ''}`;
+  return title && !decorative ? <span class={c} style={style} title={title} role="img" aria-label={title} /> : <span class={c} style={style} title={title} aria-hidden="true" />;
 }
 
 export function StatusPill({ status }: { status: RunStatus }) {

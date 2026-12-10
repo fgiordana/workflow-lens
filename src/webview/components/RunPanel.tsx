@@ -1,7 +1,10 @@
-import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
-import { totalTokens } from '../../shared/protocol';
+import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView } from '../../shared/protocol';
+import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
+import { bridgeBadge } from '../../shared/bridge';
 import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
+import { buttonProps } from '../a11y';
+import { onTablistKey } from '../hooks';
 import { ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
@@ -17,14 +20,21 @@ export function RunPanel(props: {
   bridge: BridgeInfo;
   onUi: (p: Partial<UiState>) => void;
   onSelectAgent: (key: string | null) => void;
+  /** The run's logs and result, which the host sends apart from the state (see RunView.logs). */
+  output?: RunOutput | null;
 }) {
   const { run: r, now, ui } = props;
+  // A host that still sends logs and result inline (the preview) works too.
+  const logs = props.output?.logs ?? r.logs;
+  const result = props.output ? props.output.result : r.result;
+  const logCount = r.logCount ?? logs.length;
+  const outputPending = !props.output && (logCount > logs.length || (!!r.hasResult && r.result === undefined));
   const end = r.endedAt ?? (isActive(r) ? now : r.lastActivity ?? now);
   const elapsed = r.startedAt ? fmtDuration(end - r.startedAt) : '–';
   const tok = r.totals.tokens;
   const running = r.agents.filter((a) => a.status === 'running').length;
   const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
-  const hasResult = r.result !== undefined || !!r.error;
+  const hasResult = !!r.hasResult || result !== undefined || !!r.error;
   const showCost = useShowCost();
   return (
     <section class="run">
@@ -54,7 +64,7 @@ export function RunPanel(props: {
               label="Est. cost"
               value={fmtCost(r.totals.cost)}
               sub={r.totals.cost?.unpricedTokens ? 'partial' : undefined}
-              title={`${costTitle(r.totals.cost)}\nSum of the run's agents (the main session is not included).`}
+              title={`${costTitle(r.totals.cost)}\nSum of the run's agents, including agents they spawned (the main session is not included).`}
             />
           )}
         </div>
@@ -86,12 +96,12 @@ export function RunPanel(props: {
         ))}
       </header>
 
-      <nav class="tabs" role="tablist">
+      <nav class="tabs" role="tablist" aria-label="Run views" onKeyDown={onTablistKey}>
         <button role="tab" aria-selected={ui.tab === 'timeline'} class={ui.tab === 'timeline' ? 'on' : ''} onClick={() => props.onUi({ tab: 'timeline' })}>
           <Icon name="graph-line" /> Timeline
         </button>
         <button role="tab" aria-selected={ui.tab === 'logs'} class={ui.tab === 'logs' ? 'on' : ''} onClick={() => props.onUi({ tab: 'logs' })}>
-          <Icon name="output" /> Logs <span class="count">{r.logs.length}</span>
+          <Icon name="output" /> Logs <span class="count">{logCount}</span>
         </button>
         <button role="tab" aria-selected={ui.tab === 'result'} class={ui.tab === 'result' ? 'on' : ''} onClick={() => props.onUi({ tab: 'result' })}>
           <Icon name={r.error ? 'error' : 'output'} /> Result {hasResult && <span class={`count ${r.error ? 'tone-bg-err' : ''}`}>{r.error ? '!' : '1'}</span>}
@@ -101,12 +111,14 @@ export function RunPanel(props: {
       <div class="tab-body">
         {ui.tab === 'timeline' && <Timeline run={r} now={now} selected={ui.agentKey ?? null} onSelect={props.onSelectAgent} />}
         {ui.tab === 'logs' &&
-          (r.logs.length ? (
+          (logs.length ? (
             <ol class="logs">
-              {r.logs.map((l) => (
+              {logs.map((l) => (
                 <li>{l}</li>
               ))}
             </ol>
+          ) : outputPending ? (
+            <Empty icon="loading~spin" title="Loading logs…" />
           ) : (
             <Empty icon="output" title="No log messages yet">
               Messages from the script's <code>log()</code> calls appear here when Claude Code writes the run's final state.
@@ -116,7 +128,9 @@ export function RunPanel(props: {
           (hasResult ? (
             <div class="result">
               {r.error && <pre class="error-block">{r.error}</pre>}
-              {r.result !== undefined && r.result !== null && <ResultView value={r.result} />}
+              {result !== undefined && result !== null && <ResultView value={result} />}
+              {outputPending && <Empty icon="loading~spin" title="Loading the result…" />}
+              {props.output?.truncated && <p class="muted">Very long values are cut where marked "truncated".</p>}
             </div>
           ) : (
             <Empty icon="hourglass" title={isActive(r) ? 'Still running' : 'No result'}>
@@ -129,13 +143,14 @@ export function RunPanel(props: {
 }
 
 function BridgeBadge({ bridge }: { bridge: BridgeInfo }) {
-  return bridge.installed ? (
-    <span class="bridge ok" title={`Hook bridge installed (${bridge.detail}). Actions are sent to Claude directly.`}>
-      <Icon name="plug" /> Bridge
+  const b = bridgeBadge(bridge);
+  return b.state === 'installed' ? (
+    <span class="bridge ok" title={b.title}>
+      <Icon name={b.icon} /> {b.label}
     </span>
   ) : (
-    <button class="bridge off" title={`${bridge.detail}. Actions open the Claude chat with the request prefilled. Click for setup.`} onClick={() => post({ type: 'openBridgeDocs' })}>
-      <Icon name="debug-disconnect" /> Bridge off
+    <button class={`bridge off ${b.state}`} title={b.title} onClick={() => post({ type: 'installBridge' })}>
+      <Icon name={b.icon} /> {b.label}
     </button>
   );
 }
@@ -216,7 +231,15 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
             )}
             {!agents.length && <div class="tl-row pending muted">Not started</div>}
             {agents.map((a) => (
-              <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+              <>
+                <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+                {nestedOf(a).map(({ agent: c, depth }) => {
+                  const k = `${NESTED_KEY_PREFIX}${c.agentId}`;
+                  return (
+                    <AgentRow agent={c} depth={depth} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === k} onClick={() => onSelect(selected === k ? null : k)} />
+                  );
+                })}
+              </>
             ))}
           </div>
         );
@@ -225,8 +248,13 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
   );
 }
 
-function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: number; active: boolean; showCost: boolean; selected: boolean; onClick: () => void }) {
+/** Agents spawned by a workflow agent (and by those), with their nesting depth. */
+const nestedOf = (a: AgentSummary, depth = 1): Array<{ agent: AgentSummary; depth: number }> =>
+  (a.children ?? []).flatMap((c) => [{ agent: c, depth }, ...nestedOf(c, depth + 1)]);
+
+function AgentRow(props: { agent: AgentSummary; depth?: number; t0: number; span: number; now: number; active: boolean; showCost: boolean; selected: boolean; onClick: () => void }) {
   const { agent: a, t0, span, now } = props;
+  const indent = props.depth ? { paddingLeft: `${Math.min(props.depth, 4) * 14}px` } : undefined;
   const cost = props.showCost && (
     <span class="num" title={costTitle(a.cost)}>
       {fmtCost(a.cost)}
@@ -236,7 +264,7 @@ function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: n
   if (a.cached) {
     const ran = a.startedAt && a.endedAt ? fmtDuration(a.endedAt - a.startedAt) : '';
     return (
-      <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+      <div class={`tl-row ${props.selected ? 'selected' : ''}`} {...buttonProps(props.onClick)} aria-pressed={props.selected}>
         <div class="tl-cols">
           <span class="tl-label">
             <AgentIcon status={a.status} />
@@ -259,9 +287,10 @@ function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: n
   const width = Math.max(0.6, ((end - start) / span) * 100);
   const quiet = a.status === 'running' && a.lastActivity ? now - a.lastActivity : 0;
   return (
-    <div class={`tl-row ${props.selected ? 'selected' : ''}`} onClick={props.onClick} role="button" tabIndex={0} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && props.onClick()}>
+    <div class={`tl-row ${props.selected ? 'selected' : ''}`} {...buttonProps(props.onClick)} aria-pressed={props.selected}>
       <div class="tl-cols">
-        <span class="tl-label">
+        <span class="tl-label" style={indent} title={props.depth ? 'Spawned by the agent above' : undefined}>
+          {props.depth ? <Icon name="indent" class="muted" /> : null}
           <AgentIcon status={a.status} />
           <span class="ellipsis">{a.label}</span>
         </span>

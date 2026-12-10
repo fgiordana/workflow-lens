@@ -155,7 +155,7 @@ test('AgentAccumulator: per-message model with fallback to the last one seen', (
 });
 
 function writeRun(root: string, agents: Record<string, object[]>) {
-  const session = path.join(root, 'proj', 'sess-cost');
+  const session = path.join(root, 'proj', 'c0570000-0000-4000-8000-000000000001'); // a session id
   const runId = 'wf_cost-run1';
   const runDir = path.join(session, 'subagents', 'workflows', runId);
   fs.mkdirSync(runDir, { recursive: true });
@@ -195,6 +195,7 @@ test('WorkflowStore: run cost is the sum of its agents; pricing changes reprice 
   );
   approx(sumCosts(run.agents.map((a) => a.cost)).usd, run.totals.cost.usd);
   assert.equal(store.getAgentDetail({ scope: 'run', runId, agentKey: 'k0' })!.cost.usd, x.cost.usd);
+  assert.equal(store.getAgentDetail({ scope: 'session', sessionId: '00000000-0000-0000-0000-000000000000', agentId: 'abcdef' }), null);
 
   // Unchanged options: nothing to do. Pricing only: reprice without reloading.
   assert.equal(store.setOptions({ historyDays: 30 }), false);

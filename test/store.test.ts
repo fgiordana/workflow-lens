@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { test } from 'node:test';
 import { AgentAccumulator } from '../src/data/agent';
 import { JsonlTail } from '../src/data/jsonl';
+import { discoverDefinitions } from '../src/data/definitions';
 import { WorkflowStore, defaultProjectsDir, parseScriptMeta, projectSlug } from '../src/data/store';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'wflens-'));
@@ -67,7 +68,7 @@ test('AgentAccumulator: prompt parts, tool matching, usage dedupe, files and ima
 });
 
 function makeRun(root: string, opts: { final?: object; journal: object[]; agents?: Record<string, object[]> }) {
-  const session = path.join(root, 'proj', 'sess-1234-5678');
+  const session = path.join(root, 'proj', '5e551234-5678-4000-8000-000000000001'); // a session id
   const runId = 'wf_test-run1';
   const runDir = path.join(session, 'subagents', 'workflows', runId);
   fs.mkdirSync(runDir, { recursive: true });
@@ -141,10 +142,29 @@ test('WorkflowStore: real data of this project parses without throwing', () => {
   if (!fs.existsSync(dir)) return; // not on this machine
   const store = new WorkflowStore({ projectsDir: defaultProjectsDir(), projects: [projectSlug(ws)], workspaceRoot: ws, historyDays: 365 });
   store.refresh();
+  for (let i = 0; i < 500 && store.loading; i++) store.refresh(); // large transcripts load in slices
   const snap = store.getSnapshot();
   for (const r of snap.runs) {
     assert.match(r.runId, /^wf_/);
     assert.ok(r.totals.cost.usd >= 0 && isFinite(r.totals.cost.usd));
     for (const a of r.agents) store.getAgentDetail({ scope: 'run', runId: r.runId, agentKey: a.key });
   }
+  const flat = (l: typeof snap.agents): typeof snap.agents => l.flatMap((a) => [a, ...flat((a.children ?? []) as typeof snap.agents)]);
+  for (const a of flat(snap.agents)) {
+    assert.ok(a.cost.usd >= 0 && isFinite(a.cost.usd));
+    assert.ok(store.getAgentDetail({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId }));
+  }
+  for (const t of snap.tasks) {
+    assert.match(t.id, /^[a-z0-9]{6,20}$/);
+    store.taskOutputPath(t.sessionId, t.id);
+  }
+  for (const s of snap.sessions) assert.ok(s.totalCost.usd >= s.mainCost.usd - 1e-9 && isFinite(s.totalCost.usd));
+  // Subagent definitions visible from this workspace (read-only discovery).
+  const defs = discoverDefinitions({ workspaceRoot: ws, configDir: path.dirname(defaultProjectsDir()), listing: store.agentListing(projectSlug(ws))?.listing });
+  assert.ok(defs.some((d) => d.source === 'builtin'));
+  for (const d of defs) {
+    assert.ok(d.name && (d.source === 'builtin' || d.fromListingOnly || d.path));
+    assert.equal(d.editable, d.source === 'project' || d.source === 'user');
+  }
+  store.dispose();
 });

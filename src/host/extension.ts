@@ -1,12 +1,16 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { ControlAction, RunStatus, RunView } from '../shared/protocol';
-import { WorkflowStore, defaultProjectsDir, projectSlug } from '../data/store';
+import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, TaskRef } from '../shared/protocol';
+import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
+import { RunNotifier, type RunNotice } from '../data/notify';
 import { fmtCostShort, fmtDuration } from '../shared/format';
+import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
-import { DashboardPanel } from './panel';
-import { RunsTree, type Node } from './tree';
+import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
+import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
+import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
+import { RunsTree, agentNodeKey, type Node } from './tree';
 
 export function activate(ctx: vscode.ExtensionContext) {
   const cfg = () => vscode.workspace.getConfiguration('workflowLens');
@@ -31,16 +35,41 @@ export function activate(ctx: vscode.ExtensionContext) {
     workspaceRoot,
     stallMinutes: cfg().get<number>('stallMinutes', 10),
     historyDays: cfg().get<number>('historyDays', 7),
+    maxSessions: cfg().get<number>('maxSessions', 40),
     pricing: pricing(),
   });
 
   const store = new WorkflowStore(storeOpts());
-  const control = new ControlClient(workspaceRoot ?? process.cwd());
+  // Requests go to the workspace folder of each run's project; the bridge key and claims live in
+  // Claude's config folder (the parent of the projects folder, as for live sessions).
+  // The hook bridge scripts ship in the extension's bridge/ folder; the installer copies them.
+  const control = new ControlClient({
+    configDir: () => path.dirname(projectsDir()),
+    projectsDir,
+    extensionPath: ctx.extensionPath,
+    version: String(ctx.extension?.packageJSON?.version ?? '0.0.0'),
+    memento: ctx.globalState,
+  });
   const tree = new RunsTree(store, showCost);
+  const tasksTree = new TasksTree(store, showCost);
+  const agentsTree = new AgentsTree(store, showCost);
   const view = vscode.window.createTreeView('workflowLens.runs', { treeDataProvider: tree, showCollapseAll: true });
+  const tasksView = vscode.window.createTreeView('workflowLens.tasks', { treeDataProvider: tasksTree, showCollapseAll: true });
+  const agentsView = vscode.window.createTreeView('workflowLens.agents', { treeDataProvider: agentsTree, showCollapseAll: true });
+  // Subagent definitions: files are watched by the model; plugins are rescanned when the view shows.
+  const defs = new DefinitionsModel(store, () => definitionsScope(workspaceRoot, projectsDir()));
+  const defsTree = new DefinitionsTree(defs, showCost);
+  const defsView = vscode.window.createTreeView('workflowLens.definitions', { treeDataProvider: defsTree, showCollapseAll: true });
+  defsView.onDidChangeVisibility((e) => e.visible && defs.scan(), null, ctx.subscriptions);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
-  ctx.subscriptions.push(view, status, control, { dispose: () => store.dispose() });
+  ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, status, control, { dispose: () => store.dispose() });
+  const refreshTrees = () => {
+    tree.refresh();
+    tasksTree.refresh();
+    agentsTree.refresh();
+    defsTree.refreshUsage();
+  };
 
   const roots = () => [
     ...(vscode.workspace.workspaceFolders?.map((f) => f.uri) ?? []),
@@ -48,66 +77,98 @@ export function activate(ctx: vscode.ExtensionContext) {
   ];
 
   // ---------------------------------------------------------------- live updates
-  const lastStatus = new Map<string, RunStatus>();
-  let initialized = false;
+  // Once per real transition: the first snapshot only primes it, and a run that keeps going quiet
+  // and waking up is reported stalled at most once per cooldown (see RunNotifier).
+  const transitions = new RunNotifier();
   const onChange = () => {
-    tree.refresh();
-    const runs = store.getRuns();
-    updateStatusBar(runs);
-    updateBadge(runs);
-    if (cfg().get<boolean>('notifications', true) && initialized) notifyTransitions(runs);
-    for (const r of runs) lastStatus.set(r.runId, r.status);
-    initialized = true;
+    refreshTrees();
+    const snap = store.getSnapshot();
+    updateStatusBar(snap);
+    updateBadges(snap);
+    const notices = transitions.update(snap.runs);
+    if (cfg().get<boolean>('notifications', true)) notifyTransitions(notices);
   };
   store.on('change', onChange);
+  // Request states and the bridge's health (settings files changed, install, update).
+  ctx.subscriptions.push(control.onDidChange(() => updateStatusBar(store.getSnapshot())));
   store.start();
   onChange();
-  // Elapsed times in the tree tick while something runs.
+  // Elapsed times in the trees tick while something runs.
   const ticker = setInterval(() => {
-    if (store.getRuns().some((r) => r.status === 'running')) tree.refresh();
+    const snap = store.getSnapshot();
+    if (snap.runs.some((r) => r.status === 'running')) tree.refresh();
+    if (snap.tasks.some((t) => t.status === 'running')) tasksTree.refresh();
+    if (snap.agents.some((a) => a.status === 'running')) agentsTree.refresh();
   }, 10_000);
   ctx.subscriptions.push({ dispose: () => clearInterval(ticker) });
 
-  function updateStatusBar(runs: RunView[]) {
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+  function updateStatusBar(snap: StoreSnapshot) {
+    const runs = snap.runs;
     const active = runs.filter((r) => r.status === 'running' || r.status === 'stalled');
-    const agents = active.reduce((n, r) => n + r.agents.filter((a) => a.status === 'running').length, 0);
-    if (!runs.length) {
+    const tasks = snap.tasks.filter((t) => t.status === 'running').length;
+    const loose = snap.agents.filter((a) => a.status === 'running');
+    const agents = active.reduce((n, r) => n + r.agents.filter((a) => a.status === 'running').length, 0) + loose.length;
+    if (!runs.length && !snap.tasks.length && !snap.agents.length) {
       status.hide();
       return;
     }
     const stalled = active.filter((r) => r.status === 'stalled').length;
-    status.text = active.length
-      ? `$(sync~spin) ${active.length} workflow${active.length > 1 ? 's' : ''} · ${agents} agent${agents === 1 ? '' : 's'}${stalled ? ` $(warning) ${stalled}` : ''}`
-      : '$(type-hierarchy) Workflows';
+    const parts = [active.length ? plural(active.length, 'workflow') : '', agents ? plural(agents, 'agent') : '', tasks ? plural(tasks, 'task') : ''].filter(Boolean);
+    status.text = parts.length ? `$(sync~spin) ${parts.join(' · ')}${stalled ? ` $(warning) ${stalled}` : ''}` : '$(type-hierarchy) Workflows';
     const md = new vscode.MarkdownString();
+    // Icons on before any text is appended, so appendText escapes them in names and reasons.
+    md.supportThemeIcons = true;
     md.appendMarkdown('**Workflow Lens**\n\n');
-    for (const r of runs.slice(0, 8)) md.appendMarkdown(`- ${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}\n`);
-    if (showCost() && active.length) {
-      const cost = fmtCostShort(sumCosts(active.map((r) => r.totals.cost)));
+    for (const r of runs.slice(0, 8)) {
+      // Run names come from workflow scripts: text, never markdown (the tooltip enables one command link).
+      md.appendMarkdown('- ');
+      md.appendText(`${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}`);
+      md.appendMarkdown('\n');
+    }
+    if (loose.length || tasks) md.appendMarkdown(`\n${plural(loose.length, 'agent')} and ${plural(tasks, 'background task')} running outside workflows\n`);
+    if (showCost() && (active.length || loose.length)) {
+      const cost = fmtCostShort(sumCosts([...active.map((r) => r.totals.cost), ...loose.map((a) => a.cost)]));
       if (cost) md.appendMarkdown(`\nActive work so far: ${cost} (estimate at API list prices)\n`);
     }
+    const bridge = control.bridgeInfo();
+    if (bridge.state && bridge.state !== 'installed') {
+      const badge = bridgeBadge(bridge);
+      md.appendMarkdown(`\n---\n\n$(${badge.icon}) `);
+      md.appendText(`Hook bridge ${bridge.state}${bridge.reason ? `: ${bridge.reason}` : ''}. `);
+      md.appendMarkdown(`[${badge.verb} the hook bridge…](command:workflowLens.installBridge)\n`);
+    }
+    if (bridge.warning) {
+      md.appendMarkdown(`\n${bridge.state === 'installed' ? '---\n\n' : ''}$(info) `);
+      md.appendText(`Hook bridge: ${bridge.warning}.`);
+      md.appendMarkdown('\n');
+    }
+    md.isTrusted = { enabledCommands: ['workflowLens.installBridge'] };
     status.tooltip = md;
     status.show();
   }
 
-  function updateBadge(runs: RunView[]) {
-    const n = runs.filter((r) => r.status === 'running').length;
-    view.badge = n ? { value: n, tooltip: `${n} running workflow${n > 1 ? 's' : ''}` } : undefined;
+  function updateBadges(snap: StoreSnapshot) {
+    const n = snap.runs.filter((r) => r.status === 'running').length;
+    view.badge = n ? { value: n, tooltip: `${plural(n, 'running workflow')}` } : undefined;
+    const t = snap.tasks.filter((x) => x.status === 'running').length;
+    tasksView.badge = t ? { value: t, tooltip: `${plural(t, 'running background task')}` } : undefined;
+    const a = snap.agents.filter((x) => x.status === 'running').length;
+    agentsView.badge = a ? { value: a, tooltip: `${plural(a, 'running agent')}` } : undefined;
   }
 
-  function notifyTransitions(runs: RunView[]) {
-    for (const r of runs) {
-      const prev = lastStatus.get(r.runId);
-      if (!prev || prev === r.status) continue;
+  function notifyTransitions(notices: RunNotice[]) {
+    for (const { run: r, kind } of notices) {
       const cost = showCost() ? fmtCostShort(r.totals.cost) : '';
       const took = (r.startedAt && r.endedAt ? ` in ${fmtDuration(r.endedAt - r.startedAt)}` : '') + (cost ? ` (${cost})` : '');
       const open = 'Open';
       const show = (p: Thenable<string | undefined>) =>
-        p.then((c) => c === open && DashboardPanel.show(ctx, store, control, roots(), { runId: r.runId }));
-      if (r.status === 'completed') show(vscode.window.showInformationMessage(`Workflow "${r.name}" completed${took}.`, open));
-      else if (r.status === 'failed') show(vscode.window.showErrorMessage(`Workflow "${r.name}" failed${r.error ? `: ${r.error.split('\n')[0]}` : ''}.`, open));
-      else if (r.status === 'stopped' && prev === 'running') show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
-      else if (r.status === 'stalled') show(vscode.window.showWarningMessage(`Workflow "${r.name}" has had no activity for ${cfg().get<number>('stallMinutes', 10)}+ minutes.`, open));
+        p.then((c) => c === open && showPanel({ section: 'runs', runId: r.runId }));
+      if (kind === 'completed') show(vscode.window.showInformationMessage(`Workflow "${r.name}" completed${took}.`, open));
+      else if (kind === 'failed') show(vscode.window.showErrorMessage(`Workflow "${r.name}" failed${r.error ? `: ${r.error.split('\n')[0]}` : ''}.`, open));
+      else if (kind === 'stopped') show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
+      else if (kind === 'stalled') show(vscode.window.showWarningMessage(`Workflow "${r.name}" has had no activity for ${cfg().get<number>('stallMinutes', 10)}+ minutes.`, open));
     }
   }
 
@@ -126,6 +187,32 @@ export function activate(ctx: vscode.ExtensionContext) {
     );
     return pick?.run;
   };
+  const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, roots(), sel);
+  registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
+  /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
+  const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
+    if (!arg || typeof arg !== 'object') return undefined;
+    if ('scope' in arg) return parseAgentRef(arg);
+    if (arg.kind === 'agent' && 'run' in arg) {
+      return arg.nested ? { scope: 'session', sessionId: arg.run.sessionId, agentId: arg.agent.agentId } : { scope: 'run', runId: arg.run.runId, agentKey: arg.agent.key };
+    }
+    if (arg.kind === 'agent' && 'sessionId' in arg.agent) return { scope: 'session', sessionId: arg.agent.sessionId, agentId: arg.agent.agentId };
+    return undefined;
+  };
+  const taskOf = (arg?: TaskNode | TaskRef): TaskRef | undefined => {
+    if (!arg || typeof arg !== 'object') return undefined;
+    if ('kind' in arg) return arg.kind === 'task' ? { sessionId: arg.task.sessionId, taskId: arg.task.id } : undefined;
+    return parseTaskRef(arg);
+  };
+  const pickTask = async (): Promise<TaskRef | undefined> => {
+    const tasks = store.getSnapshot().tasks;
+    const pick = await vscode.window.showQuickPick(
+      tasks.map((t) => ({ label: t.description || t.command?.split('\n')[0] || t.id, description: `${t.status} · ${t.id}`, ref: { sessionId: t.sessionId, taskId: t.id } })),
+      { placeHolder: 'Select a background task' },
+    );
+    return pick?.ref;
+  };
+
   const manage = (action: ControlAction) => async (arg?: Node | RunView) => {
     const run = runOf(arg) ?? (await pickRun(() => true));
     if (!run) return;
@@ -145,15 +232,36 @@ export function activate(ctx: vscode.ExtensionContext) {
   };
 
   ctx.subscriptions.push(
-    vscode.commands.registerCommand('workflowLens.openDashboard', () => DashboardPanel.show(ctx, store, control, roots())),
+    vscode.commands.registerCommand('workflowLens.openDashboard', () => showPanel()),
     vscode.commands.registerCommand('workflowLens.refresh', () => {
       // refreshNow emits 'change' (trees, status bar and the dashboard) when anything changed.
       if (!store.refreshNow()) onChange();
+      defs.scan();
     }),
     vscode.commands.registerCommand('workflowLens.showRun', (node?: Node) => {
       const run = runOf(node);
-      DashboardPanel.show(ctx, store, control, roots(), run ? { runId: run.runId, agentKey: node && 'agent' in node ? node.agent.key : undefined } : undefined);
+      showPanel(run ? { section: 'runs', runId: run.runId, agentKey: node && node.kind === 'agent' ? agentNodeKey(node) : undefined } : undefined);
     }),
+    vscode.commands.registerCommand('workflowLens.showTask', async (arg?: TaskNode | TaskRef) => {
+      const task = taskOf(arg) ?? (await pickTask());
+      if (task) showPanel({ section: 'tasks', task });
+    }),
+    vscode.commands.registerCommand('workflowLens.openTaskOutput', async (arg?: TaskNode | TaskRef) => {
+      const task = taskOf(arg) ?? (await pickTask());
+      if (!task) return;
+      const f = store.taskOutputPath(task.sessionId, task.taskId);
+      if (f) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(f));
+      else void vscode.window.showWarningMessage('Workflow Lens: this task has no output file (it was never written, was cleaned up, or is not a plain file).');
+    }),
+    vscode.commands.registerCommand('workflowLens.showAgent', (arg?: AgentNode | AgentRef) => {
+      const ref = refOf(arg);
+      if (ref) showPanel(ref.scope === 'run' ? { section: 'runs', runId: ref.runId, agentKey: ref.agentKey } : { section: 'agents', ref });
+      else showPanel({ section: 'agents' });
+    }),
+    vscode.commands.registerCommand('workflowLens.installBridge', (arg?: unknown) =>
+      control.installBridge({ update: !!arg && typeof arg === 'object' && (arg as { update?: unknown }).update === true }),
+    ),
+    vscode.commands.registerCommand('workflowLens.uninstallBridge', () => control.uninstallBridge()),
     vscode.commands.registerCommand('workflowLens.stopRun', manage('stop')),
     vscode.commands.registerCommand('workflowLens.resumeRun', manage('resume')),
     vscode.commands.registerCommand('workflowLens.restartRun', manage('restart')),
@@ -165,9 +273,9 @@ export function activate(ctx: vscode.ExtensionContext) {
       const p = runOf(node) && store.paths(runOf(node)!.runId);
       if (p) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(p.journal));
     }),
-    vscode.commands.registerCommand('workflowLens.openTranscript', (node?: Node) => {
-      if (!node || node.kind !== 'agent') return;
-      const f = store.paths(node.run.runId)?.transcript(node.agent.key);
+    vscode.commands.registerCommand('workflowLens.openTranscript', (arg?: Node | AgentNode | AgentRef) => {
+      const ref = refOf(arg);
+      const f = ref ? store.transcriptFor(ref) : undefined;
       if (f) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(f));
     }),
     vscode.commands.registerCommand('workflowLens.revealRun', (node?: Node) => {
@@ -176,9 +284,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('workflowLens')) {
-        // setOptions emits 'change' (onChange and the dashboard) when the views changed;
-        // otherwise (showCost, notifications, …) the trees still re-render here.
-        if (!store.setOptions(storeOpts())) onChange();
+        // Only settings the store reads go to it, and it re-reads only what it must; it emits
+        // 'change' (onChange and the dashboard) when the views changed. Others (showCost,
+        // notifications, bridge, …) only re-render here.
+        const forStore = WorkflowStore.SETTINGS.some((k) => e.affectsConfiguration(`workflowLens.${k}`));
+        if (!forStore || !store.setOptions(storeOpts())) onChange();
+        if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) defs.reconfigure();
+        else defs.scan();
+        defsTree.refresh();
       }
     }),
   );

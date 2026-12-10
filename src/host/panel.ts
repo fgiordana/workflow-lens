@@ -1,30 +1,61 @@
-// Dashboard webview panel: owns the HTML (strict CSP), relays state and agent details,
-// and executes webview requests after validating them. Webview messages are untrusted:
+// Dashboard webview panel: owns the HTML (strict CSP), relays state, agent details and task
+// output, and executes webview requests after validating them. Webview messages are untrusted:
 // ids are checked against strict patterns and resolved in the store; paths are never taken
 // from the webview except for openFile, which is checked against the selected agent's files
 // and the workspace.
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentDetail, AgentRef, HostToWebview, WebviewToHost } from '../shared/protocol';
-import { parseAgentRef, type WorkflowStore } from '../data/store';
+import type { AgentDetail, AgentRef, DefRef, HostToWebview, Section, TaskRef, WebviewToHost } from '../shared/protocol';
+import { RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE, parseAgentRef, runStateView, type WorkflowStore } from '../data/store';
+import { readOutputTail } from '../data/output';
 import type { ControlClient } from './control';
+import { parseDefRef } from '../shared/definitions';
+import type { DefinitionsModel } from './definitions';
+
+export interface PanelSelect {
+  section?: Section;
+  runId?: string;
+  agentKey?: string;
+  ref?: AgentRef;
+  task?: TaskRef;
+  def?: DefRef;
+}
+
+/** Validates an untrusted task reference (the caller still resolves it in the store). */
+export function parseTaskRef(x: unknown): TaskRef | undefined {
+  if (!x || typeof x !== 'object') return undefined;
+  const o = x as Record<string, unknown>;
+  return typeof o.sessionId === 'string' && SESSION_ID_RE.test(o.sessionId) && typeof o.taskId === 'string' && TASK_ID_RE.test(o.taskId)
+    ? { sessionId: o.sessionId, taskId: o.taskId }
+    : undefined;
+}
+
+const OUTPUT_POLL_MS = 2000;
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
   private selected?: AgentRef;
+  private selectedTask?: TaskRef;
+  /** The run the dashboard shows: its logs and result are sent apart from the state. */
+  private selectedRun?: string;
+  private lastRunOutputJson = '';
   private ready = false;
-  private pendingSelect?: { runId: string; agentKey?: string };
+  private pendingSelect?: PanelSelect;
   private stateTimer?: NodeJS.Timeout;
+  private outputTimer?: NodeJS.Timeout;
   private lastDetailJson = '';
+  private lastOutput = '';
+  private lastDefsJson = '';
 
-  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, roots: vscode.Uri[], select?: { runId: string; agentKey?: string }) {
+  static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
       DashboardPanel.current.panel.reveal(undefined, false);
     } else {
-      DashboardPanel.current = new DashboardPanel(ctx, store, control, roots);
+      DashboardPanel.current = new DashboardPanel(ctx, store, control, defs, roots);
     }
     if (select) DashboardPanel.current.select(select);
     return DashboardPanel.current;
@@ -34,6 +65,7 @@ export class DashboardPanel implements vscode.Disposable {
     private readonly ctx: vscode.ExtensionContext,
     private readonly store: WorkflowStore,
     private readonly control: ControlClient,
+    private readonly defs: DefinitionsModel,
     roots: vscode.Uri[],
   ) {
     this.panel = vscode.window.createWebviewPanel('workflowLens.dashboard', 'Workflow Lens', vscode.ViewColumn.Active, {
@@ -48,9 +80,10 @@ export class DashboardPanel implements vscode.Disposable {
     store.on('change', this.onStoreChange);
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
+    this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
-        // showCost, pricing, … (the store also emits 'change' when it re-prices).
+        // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
         if (e.affectsConfiguration('workflowLens')) this.scheduleState(0);
       }),
     );
@@ -59,16 +92,17 @@ export class DashboardPanel implements vscode.Disposable {
   dispose() {
     DashboardPanel.current = undefined;
     if (this.stateTimer) clearTimeout(this.stateTimer);
+    this.stopOutputPoll();
     this.disposables.forEach((d) => d.dispose());
     this.panel.dispose();
   }
 
-  select(sel: { runId: string; agentKey?: string }) {
+  select(sel: PanelSelect) {
     if (!this.ready) {
       this.pendingSelect = sel;
       return;
     }
-    this.post({ type: 'select', runId: sel.runId, agentKey: sel.agentKey });
+    this.post({ type: 'select', ...sel });
   }
 
   private onStoreChange = () => this.scheduleState(300);
@@ -78,7 +112,9 @@ export class DashboardPanel implements vscode.Disposable {
     this.stateTimer = setTimeout(() => {
       this.stateTimer = undefined;
       this.sendState();
+      this.sendRunOutput(false);
       this.sendDetail(false);
+      this.sendOutput(false);
     }, delay);
   }
 
@@ -92,12 +128,36 @@ export class DashboardPanel implements vscode.Disposable {
     const snap = this.store.getSnapshot();
     this.post({
       type: 'state',
-      runs: snap.runs,
+      // Without logs and results (most of the size): the selected run's come in runOutput.
+      runs: snap.runs.map(runStateView),
+      tasks: snap.tasks,
+      agents: snap.agents,
+      sessions: snap.sessions,
       requests: this.control.list(),
       bridge: this.control.bridgeInfo(),
       showCost,
       now: Date.now(),
     });
+  }
+
+  /** Definitions change rarely (files, plugins, the session listing): sent only when they differ. */
+  private sendDefinitions(force: boolean) {
+    if (!this.ready) return;
+    const defs = this.defs.list();
+    const json = JSON.stringify(defs);
+    if (!force && json === this.lastDefsJson) return;
+    this.lastDefsJson = json;
+    this.post({ type: 'definitions', defs, projectScope: !!this.defs.scope.workspaceRoot });
+  }
+
+  /** The selected run's logs and result, when they changed (they only change with its final file). */
+  private sendRunOutput(force: boolean) {
+    if (!this.ready || !this.selectedRun) return;
+    const out = this.store.getRunOutput(this.selectedRun) ?? { runId: this.selectedRun, logs: [] };
+    const json = JSON.stringify(out);
+    if (!force && json === this.lastRunOutputJson) return;
+    this.lastRunOutputJson = json;
+    this.post({ type: 'runOutput', ...out });
   }
 
   private sendDetail(force: boolean) {
@@ -108,6 +168,52 @@ export class DashboardPanel implements vscode.Disposable {
     if (!force && json === this.lastDetailJson) return;
     this.lastDetailJson = json;
     this.post({ type: 'agentDetail', ref: this.selected, detail });
+  }
+
+  // ---------------------------------------------------------------- task output
+
+  /** Sends the tail of the selected task's output when it changed (size or mtime). */
+  private sendOutput(force: boolean) {
+    const sel = this.selectedTask;
+    if (!this.ready || !sel) return;
+    const kb = vscode.workspace.getConfiguration('workflowLens').get<number>('taskOutputTailKB', 64);
+    const max = Math.min(1024, Math.max(4, Math.floor(kb || 64))) * 1024;
+    const file = this.store.taskOutputPath(sel.sessionId, sel.taskId);
+    let st: fs.Stats | undefined;
+    try {
+      st = file ? fs.statSync(file) : undefined;
+    } catch {
+      st = undefined;
+    }
+    const key = `${sel.sessionId}/${sel.taskId}/${file ?? ''}/${st?.size ?? -1}/${st?.mtimeMs ?? -1}/${max}`;
+    if (!force && key === this.lastOutput) return;
+    this.lastOutput = key;
+    const base = { type: 'taskOutput' as const, sessionId: sel.sessionId, taskId: sel.taskId };
+    if (!file || !st) {
+      this.post({ ...base, text: '', size: 0, truncated: false, error: 'No output file: it was never written, was cleaned up, or is not a plain file.' });
+      return;
+    }
+    try {
+      this.post({ ...base, ...readOutputTail(file, max) });
+    } catch (e) {
+      this.post({ ...base, text: '', size: st.size, truncated: false, error: `Could not read the output: ${(e as Error).message}` });
+    }
+  }
+
+  /** Polls the selected task's output while the task runs (output files are outside the watched folders). */
+  private startOutputPoll() {
+    this.stopOutputPoll();
+    this.outputTimer = setInterval(() => {
+      const sel = this.selectedTask;
+      if (!sel) return this.stopOutputPoll();
+      this.sendOutput(false);
+      if (this.store.getTask(sel.sessionId, sel.taskId)?.status !== 'running') this.stopOutputPoll();
+    }, OUTPUT_POLL_MS);
+  }
+
+  private stopOutputPoll() {
+    if (this.outputTimer) clearInterval(this.outputTimer);
+    this.outputTimer = undefined;
   }
 
   /**
@@ -143,17 +249,40 @@ export class DashboardPanel implements vscode.Disposable {
       case 'ready':
         this.ready = true;
         this.sendState();
+        this.sendDefinitions(true);
         if (this.pendingSelect) {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
         }
         break;
+      case 'selectRun': {
+        const id = typeof m.runId === 'string' && RUN_ID_RE.test(m.runId) ? m.runId : undefined;
+        this.selectedRun = id;
+        this.lastRunOutputJson = '';
+        if (id) this.sendRunOutput(true);
+        break;
+      }
       case 'selectAgent': {
         const ref = parseAgentRef(m.ref);
-        this.selected = ref && this.store.getRun(ref.runId) ? ref : undefined;
+        this.selected = ref && (ref.scope !== 'run' || this.store.getRun(ref.runId)) ? ref : undefined;
         this.lastDetailJson = '';
         if (this.selected) this.sendDetail(true);
         else if (ref) this.post({ type: 'agentDetail', ref, detail: null });
+        break;
+      }
+      case 'selectTask': {
+        const ref = parseTaskRef(m);
+        this.selectedTask = ref;
+        this.lastOutput = '';
+        this.stopOutputPoll();
+        if (!ref) break;
+        this.sendOutput(true);
+        if (this.store.getTask(ref.sessionId, ref.taskId)?.status === 'running') this.startOutputPoll();
+        break;
+      }
+      case 'openTaskOutput': {
+        const ref = parseTaskRef(m);
+        if (ref) void vscode.commands.executeCommand('workflowLens.openTaskOutput', ref);
         break;
       }
       case 'action':
@@ -179,12 +308,24 @@ export class DashboardPanel implements vscode.Disposable {
       case 'revealRun':
         if (paths) void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(paths.runDir));
         break;
-      case 'openBridgeDocs':
-        void vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.joinPath(this.ctx.extensionUri, 'bridge', 'README.md'));
+      case 'installBridge':
+        void vscode.commands.executeCommand('workflowLens.installBridge');
         break;
       case 'copy':
         if (typeof m.text === 'string') void vscode.env.clipboard.writeText(m.text.slice(0, 200_000));
         break;
+      case 'defAction': {
+        // Only the validated reference goes on; the commands resolve it strictly (by id) in a
+        // fresh scan, warn when it does not resolve, and confirm destructive actions.
+        if (m.action === 'new') void vscode.commands.executeCommand('workflowLens.newAgentDefinition');
+        else if (m.action === 'refresh') void vscode.commands.executeCommand('workflowLens.refreshDefinitions');
+        else if (m.action === 'open' || m.action === 'delete') {
+          const ref = parseDefRef(m);
+          if (ref) void vscode.commands.executeCommand(m.action === 'open' ? 'workflowLens.openAgentDefinition' : 'workflowLens.deleteAgentDefinition', ref);
+          else void vscode.window.showWarningMessage('Workflow Lens: that subagent reference is not valid; nothing was done.');
+        }
+        break;
+      }
     }
   }
 
