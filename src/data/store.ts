@@ -383,6 +383,11 @@ export class WorkflowStore extends EventEmitter {
     this.now = opts.now ?? Date.now;
   }
 
+  /** The price table in use (the defaults with the user's overrides). */
+  get priceTable(): PriceTable {
+    return this.prices;
+  }
+
   private get prices(): PriceTable {
     return this.opts.pricing ?? DEFAULT_PRICES;
   }
@@ -1232,9 +1237,10 @@ export class WorkflowStore extends EventEmitter {
       const live = this.isLive(s.sessionId);
       const mine: BackgroundTaskView[] = [];
       for (const t of s.tracker.tasks.values()) {
-        const size = s.outputs.get(t.id)?.size;
+        const out = s.outputs.get(t.id);
+        const size = out?.size;
         const owner = t.ownerAgentId ? agentById.get(`${s.sessionId}/${t.ownerAgentId}`) : undefined;
-        mine.push(taskView(t, { sessionId: s.sessionId, project: s.project, live, now, outputSize: size !== undefined && size >= 0 ? size : undefined, ownerLabel: owner?.label }));
+        mine.push(taskView(t, { sessionId: s.sessionId, project: s.project, live, now, outputSize: size !== undefined && size >= 0 ? size : undefined, outputMtime: out?.mtime, ownerLabel: owner?.label }));
       }
       tasks.push(...mine);
       const sessionRuns = runs.filter((r) => r.sessionId === s.sessionId && r.project === s.project);

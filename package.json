@@ -151,6 +151,12 @@
         "icon": "$(output)"
       },
       {
+        "command": "workflowLens.followTaskOutput",
+        "title": "Follow Task Output in Terminal",
+        "category": "Workflow Lens",
+        "icon": "$(terminal)"
+      },
+      {
         "command": "workflowLens.showAgent",
         "title": "Show Agent in Dashboard",
         "category": "Workflow Lens",
@@ -387,6 +393,11 @@
           "command": "workflowLens.openTaskOutput",
           "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
           "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.followTaskOutput",
+          "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
+          "group": "1_open@3"
         },
         {
           "command": "workflowLens.openTranscript",

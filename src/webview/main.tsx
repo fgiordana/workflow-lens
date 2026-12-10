@@ -8,6 +8,7 @@ import type {
   BridgeInfo,
   ControlRequestState,
   HostToWebview,
+  RequestsView,
   RunOutput,
   RunView,
   Section,
@@ -32,7 +33,7 @@ import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
-import { TaskPanel, type TaskOutput } from './components/TaskPanel';
+import { TaskPanel, type TaskEvents, type TaskOutput, type TaskOutputFull } from './components/TaskPanel';
 import { loadUiState, post, saveUiState, type UiState } from './vscode';
 import './styles.css';
 
@@ -48,6 +49,11 @@ function App() {
   // The detail / output the host sent last, with the reference it answers (replies can arrive late).
   const [detail, setDetail] = useState<{ ref: AgentRef; detail: AgentDetail | null } | null>(null);
   const [output, setOutput] = useState<TaskOutput | null>(null);
+  const [fullOutput, setFullOutput] = useState<TaskOutputFull | null>(null);
+  const [taskEvents, setTaskEvents] = useState<TaskEvents | null>(null);
+  // The API requests of the inspected agent (Requests tab) and how many rows it asked for.
+  const [reqs, setReqs] = useState<{ ref: AgentRef; view: RequestsView | null } | null>(null);
+  const [reqLimit, setReqLimit] = useState<{ key: string; limit: number }>({ key: '', limit: 25 });
   const [runOutput, setRunOutput] = useState<RunOutput | null>(null);
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
   const [projectScope, setProjectScope] = useState(false);
@@ -86,6 +92,12 @@ function App() {
         setRunOutput(m);
       } else if (m.type === 'taskOutput') {
         setOutput(m);
+      } else if (m.type === 'taskOutputFull') {
+        setFullOutput(m);
+      } else if (m.type === 'taskEvents') {
+        setTaskEvents(m);
+      } else if (m.type === 'agentRequests') {
+        setReqs({ ref: m.ref, view: m.view });
       } else if (m.type === 'definitions') {
         setDefs(Array.isArray(m.defs) ? m.defs : []);
         setProjectScope(!!m.projectScope);
@@ -129,6 +141,11 @@ function App() {
   const wantedTask: TaskRef | null = ui.section === 'tasks' ? (ui.task ?? null) : null;
   const taskKey = JSON.stringify(wantedTask);
   useEffect(() => post(wantedTask ? { type: 'selectTask', ...wantedTask } : { type: 'selectTask', sessionId: null }), [taskKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The Requests tab reads the agent's transcript on demand: the host only does so while the tab is open.
+  const wantRequests = ui.inspectorTab === 'requests' && wanted ? wanted : null;
+  const limit = reqLimit.key === wantedKey ? reqLimit.limit : 25;
+  useEffect(() => post({ type: 'selectRequests', ref: wantRequests, limit }), [wantRequests ? wantedKey : '', limit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -178,6 +195,8 @@ function App() {
       onClose={onClose}
       full={full}
       onAgentType={defForType(defs, shown?.detail?.agentType) ? showType : undefined}
+      requests={reqs && sameRef(reqs.ref, wanted) ? reqs : undefined}
+      onMoreRequests={() => setReqLimit({ key: wantedKey, limit: Math.min(400, limit + 25) })}
       skills={skills}
       onSkill={showSkill}
     />
@@ -221,7 +240,15 @@ function App() {
     const task = ui.task ? tasks.find((t) => t.sessionId === ui.task!.sessionId && t.id === ui.task!.taskId) : undefined;
     list = <TaskList tasks={tasks} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(t) => setUi({ task: t })} />;
     main = task ? (
-      <TaskPanel task={task} output={output} session={sessions.find((s) => s.sessionId === task.sessionId)} now={clock} />
+      <TaskPanel
+        task={task}
+        output={output}
+        full={fullOutput}
+        events={taskEvents}
+        session={sessions.find((s) => s.sessionId === task.sessionId)}
+        now={clock}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref, inspectorTab: 'activity' })}
+      />
     ) : tasks.length ? (
       <SessionsOverview sessions={sessions} now={clock} hint="Select a background task to see its command and output." />
     ) : (
