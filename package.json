@@ -256,6 +256,24 @@
         "title": "Show Spend and Budgets",
         "category": "Workflow Lens",
         "icon": "$(graph)"
+      },
+      {
+        "command": "workflowLens.showPullRequests",
+        "title": "Show Pull Requests and Commits",
+        "category": "Workflow Lens",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "workflowLens.showWorktrees",
+        "title": "Show Git Worktrees",
+        "category": "Workflow Lens",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "workflowLens.showStorage",
+        "title": "Show Claude Code Storage",
+        "category": "Workflow Lens",
+        "icon": "$(database)"
       }
     ],
     "menus": {
@@ -710,6 +728,18 @@
           "default": 0,
           "minimum": 0,
           "markdownDescription": "Notify when one workflow run (with the agents it started), or one agent outside workflows, goes over this estimated cost in USD. `0` turns it off."
+        },
+        "workflowLens.worktrees.staleDays": {
+          "type": "number",
+          "default": 14,
+          "minimum": 1,
+          "maximum": 3650,
+          "description": "In the Code section's Worktrees tab, a worktree with no commits and no changes for this many days is marked stale (worktrees whose folder is missing or whose branch is merged are marked stale too)."
+        },
+        "workflowLens.pullRequests.liveStatus": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "In the Code section's Pull requests tab, look up each pull request's state, checks and review with the GitHub CLI (`gh pr view`), only for the rows on screen while the tab shows. Turn off to list the pull requests without calling `gh`."
         }
       }
     }

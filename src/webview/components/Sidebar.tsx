@@ -15,13 +15,14 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['skills', 'Skills', 'mortar-board'],
   ['sessions', 'Sessions', 'comment-discussion'],
   ['spend', 'Spend', 'graph'],
+  ['code', 'Code', 'git-pull-request'],
 ];
-const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions' };
+const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions', code: ' pull requests' };
 /** The tooltip of a section tab: its total and its badge's meaning. */
 function sectionTitle(id: Section, label: string, total: number, running: number): string {
   if (id === 'spend') return 'Spend: estimated cost across all projects, and budgets';
   if (id === 'sessions') return `${label}: ${total}${TOTAL_SUFFIX[id]} in all projects (${running} waiting for you)`;
-  return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' ? '' : ` (${running} running)`}`;
+  return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' || id === 'code' ? '' : ` (${running} running)`}`;
 }
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */

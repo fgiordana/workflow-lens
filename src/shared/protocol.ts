@@ -1,5 +1,6 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { CodeRequest, CodeUpdate } from './code';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
@@ -631,7 +632,7 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
-export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend';
+export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'code';
 
 export interface TaskRef {
   sessionId: string;
@@ -683,7 +684,9 @@ export type HostToWebview =
   /** The all-projects spend dashboard (while the Spend section is shown). */
   | { type: 'spend'; view: import('./spend').SpendView }
   /** Show a session in the Sessions section (from the status bar item, a notification or the quick pick). */
-  | { type: 'selectSession'; sessionId: string };
+  | { type: 'selectSession'; sessionId: string }
+  /** The Code section: pull requests and commits, worktrees, storage (see src/shared/code.ts). */
+  | ({ type: 'code' } & CodeUpdate);
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -719,7 +722,9 @@ export type WebviewToHost =
   /** The Spend section is shown with this range (null: hidden). */
   | { type: 'watchSpend'; range: 7 | 30 | 90 | null }
   /** A session action; the host re-resolves the session by id (and confirms resuming). */
-  | { type: 'sessionAction'; action: import('./sessions').SessionAction; sessionId: string };
+  | { type: 'sessionAction'; action: import('./sessions').SessionAction; sessionId: string }
+  /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
+  | ({ type: 'code' } & CodeRequest);
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key
