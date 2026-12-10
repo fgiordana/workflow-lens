@@ -1,26 +1,28 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
 import { useMemo, useState } from 'preact/hooks';
+import { escapeHtml, fileHrefPath, renderMarkdown } from './mdrender';
 import { post } from './vscode';
 
-marked.setOptions({ gfm: true, breaks: false });
+const PURIFY = { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'input'], FORBID_ATTR: ['style'] };
 
-/** Sanitized markdown. Links never navigate; absolute file paths open in the editor. */
+/**
+ * Sanitized markdown. Raw HTML in the text shows as text (tags verbatim); links to absolute
+ * file paths open in the editor; other links are plain text (their target is in the tooltip).
+ */
 export function Markdown({ text, className }: { text: string; className?: string }) {
   const html = useMemo(() => {
     try {
-      const raw = marked.parse(text, { async: false }) as string;
-      return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'img', 'iframe', 'form', 'input'], FORBID_ATTR: ['style'] });
+      return DOMPurify.sanitize(renderMarkdown(text), PURIFY);
     } catch {
-      return DOMPurify.sanitize(text.replace(/</g, '&lt;'));
+      return `<p class="md-html">${escapeHtml(text ?? '')}</p>`;
     }
   }, [text]);
   const onClick = (e: MouseEvent) => {
-    const a = (e.target as HTMLElement).closest('a');
+    const a = (e.target as Element | null)?.closest?.('a');
     if (!a) return;
     e.preventDefault();
-    const href = a.getAttribute('href') ?? '';
-    if (href.startsWith('/')) post({ type: 'openFile', path: decodeURI(href.split('#')[0]) });
+    const path = a.getAttribute('data-path') ?? fileHrefPath(a.getAttribute('href') ?? '');
+    if (path) post({ type: 'openFile', path });
   };
   return <div class={`md ${className ?? ''}`} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
@@ -42,13 +44,13 @@ export function JsonTree({ value, depth = 0, name }: { value: unknown; depth?: n
   const brackets = Array.isArray(value) ? ['[', ']'] : ['{', '}'];
   return (
     <div class="jt-node">
-      <div class="jt-row jt-toggle" onClick={() => setOpen(!open)}>
-        <i class={`codicon codicon-chevron-${open ? 'down' : 'right'}`} />
+      <button type="button" class="jt-row jt-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <i class={`codicon codicon-chevron-${open ? 'down' : 'right'}`} aria-hidden="true" />
         {label}
         <span class="jt-punct">{brackets[0]}</span>
         {!open && <span class="jt-meta"> {entries.length} {Array.isArray(value) ? 'items' : 'keys'} </span>}
         {!open && <span class="jt-punct">{brackets[1]}</span>}
-      </div>
+      </button>
       {open && (
         <div class="jt-children">
           {entries.slice(0, 500).map(([k, v]) => (

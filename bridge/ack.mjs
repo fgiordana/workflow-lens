@@ -1,27 +1,43 @@
 #!/usr/bin/env node
 // Workflow Lens: acknowledge a control request after handling it.
-//   node <workflow-lens>/bridge/ack.mjs <request-id> done|failed ["short note"]
-// Appends to <project>/.claude/workflow-control/acks.jsonl, which the extension watches.
-import fs from 'node:fs';
-import path from 'node:path';
+//   node <config>/workflow-lens/bridge/ack.mjs <request-id> done [ok|already-stopped]
+//   node <config>/workflow-lens/bridge/ack.mjs <request-id> failed unknown-task|not-found|tool-error|declined|other
+// (the installed copy; the hook's message names the exact path)
+// Only fixed reason codes are accepted, never free text (so Claude never has to quote text in a
+// shell command). The project is the one recorded when the hook claimed the request; the ack is
+// signed with the one-time key of that claim (so this script, which Claude runs in its own shell,
+// needs no access to the bridge key; only a claim made by an older hook falls back to it) and
+// appended to <project>/.claude/workflow-control/acks.jsonl.
+import * as path from 'node:path';
+import { SESSION_ID_RE, configDirFrom } from './claude-layout.mjs';
+import { DONE_CODES, FAILED_CODES, UUID_RE, appendAck, claimAckKey, readClaim, readKey } from './lib.mjs';
 
-const [id, status, ...rest] = process.argv.slice(2);
-if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id ?? '') || !['done', 'failed'].includes(status)) {
-  console.error('usage: ack.mjs <request-id> done|failed ["note"]');
-  process.exit(64);
-}
-const note = rest.join(' ').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+const USAGE = `usage: ack.mjs <request-id> done [${DONE_CODES.join('|')}]\n       ack.mjs <request-id> failed ${FAILED_CODES.join('|')}`;
 
-// Project root: nearest ancestor of cwd holding the requests file, else CLAUDE_PROJECT_DIR, else cwd. (The script
-// lives in the Workflow Lens repo, not in the project.)
-function findRoot() {
-  for (let d = process.cwd(); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.workflow-requests.jsonl'))) return d;
-    if (path.dirname(d) === d) break;
+function ack(id, status, code) {
+  const configDir = configDirFrom(process.env);
+  const c = readClaim(configDir, id);
+  const root = typeof c?.root === 'string' ? c.root : '';
+  if (c?.by !== 'hook' || !path.isAbsolute(root) || path.normalize(root) !== root || !SESSION_ID_RE.test(String(c.session))) {
+    throw new Error(`request ${id} was not delivered through the hook bridge`);
   }
-  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
+  const key = claimAckKey(c) ?? readKey(configDir);
+  if (!key) throw new Error(`no key to acknowledge ${id} with (no bridge key in ${path.join(configDir, 'workflow-lens')})`);
+  appendAck(root, key, { id, status, code, session: c.session, at: new Date().toISOString() });
+  return `acknowledged ${id}: ${status}${code === 'ok' ? '' : ` (${code})`}`;
 }
-const file = path.join(findRoot(), '.claude', 'workflow-control', 'acks.jsonl');
-fs.mkdirSync(path.dirname(file), { recursive: true });
-fs.appendFileSync(file, JSON.stringify({ id, status, note: note || undefined, at: new Date().toISOString() }) + '\n');
-console.log(`acknowledged ${id}: ${status}`);
+
+const [id, status, given, ...extra] = process.argv.slice(2);
+const code = given ?? (status === 'done' ? 'ok' : 'other');
+const codes = status === 'done' ? DONE_CODES : status === 'failed' ? FAILED_CODES : [];
+if (!UUID_RE.test(id ?? '') || !codes.includes(code) || extra.length) {
+  console.error(USAGE);
+  process.exitCode = 64;
+} else {
+  try {
+    console.log(ack(id, status, code));
+  } catch (e) {
+    console.error(`workflow-lens ack: ${e?.message ?? e}`);
+    process.exitCode = 1;
+  }
+}

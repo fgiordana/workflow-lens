@@ -1,4 +1,4 @@
-import type { WebviewToHost } from '../shared/protocol';
+import type { AgentRef, DefRef, Section, TaskRef, WebviewToHost } from '../shared/protocol';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -15,19 +15,34 @@ const api: VsApi =
 export const post = (m: WebviewToHost) => api.postMessage(m);
 
 export interface UiState {
+  section: Section;
   runId?: string;
+  /** Workflows section: the inspected agent (journal key, or '@<agentId>' for a nested agent). */
   agentKey?: string | null;
+  /** Agents section: the inspected agent. */
+  agentRef?: AgentRef | null;
+  /** Background tasks section: the selected task. */
+  task?: TaskRef | null;
+  /** Subagents section: the selected definition. */
+  def?: DefRef | null;
   filter: 'active' | 'finished' | 'all';
   search: string;
   tab: 'timeline' | 'logs' | 'result';
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens';
 }
 
-export const loadUiState = (): UiState => ({
-  filter: 'all',
-  search: '',
-  tab: 'timeline',
-  inspectorTab: 'activity',
-  ...((api.getState() as Partial<UiState>) ?? {}),
-});
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs'];
+
+export const loadUiState = (): UiState => {
+  const s: UiState = {
+    section: 'runs',
+    filter: 'all',
+    search: '',
+    tab: 'timeline',
+    inspectorTab: 'activity',
+    ...((api.getState() as Partial<UiState>) ?? {}),
+  };
+  if (!SECTIONS.includes(s.section)) s.section = 'runs';
+  return s;
+};
 export const saveUiState = (s: UiState) => api.setState(s);

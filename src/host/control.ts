@@ -1,154 +1,340 @@
-// Management requests (stop / resume / restart). Workflows can only be controlled from
-// inside the Claude Code session, so requests travel through a hook bridge:
-//   extension appends to <workspace>/.workflow-requests.jsonl
-//   -> FileChanged hook (async + asyncRewake) validates it, writes a "delivered" ack and
-//      wakes Claude with a fixed-template instruction
-//   -> Claude performs the action and runs bridge/ack.mjs (done/failed)
-// If no "delivered" ack arrives in time, we fall back to opening the Claude chat with
-// the instruction prefilled.
-import * as crypto from 'node:crypto';
+// Management requests (stop / resume / restart). Workflows can only be controlled from inside the
+// Claude Code session, so requests travel through a hook bridge:
+//   extension signs a request and appends it to <project folder>/.workflow-requests.jsonl
+//   -> FileChanged hook (async + asyncRewake) authenticates it, claims it, writes a "delivered"
+//      ack and wakes Claude with a fixed-template instruction
+//   -> Claude performs the action and runs bridge/ack.mjs (done / failed + reason code)
+// If no hook claims the request in time, the extension claims it itself (so it can no longer be
+// delivered) and falls back to opening the Claude chat with the instruction prefilled.
+//
+// The bridge is installed with "Install Hook Bridge…" (scripts copied to
+// <config>/workflow-lens/bridge/, hook entries merged into a settings file after a modal
+// confirmation) and removed with "Uninstall Hook Bridge…". Its health (installed | outdated |
+// broken | off) is checked again whenever a settings file or the installed copy changes.
+// The logic is in ./bridge.ts and ./bridgeInstall.ts (vscode-free, unit-tested); this file adds VS Code.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { BridgeInfo, ControlAction, ControlRequestState, RunView } from '../shared/protocol';
-import { JsonlTail } from '../data/jsonl';
+import { liveSessions } from '../data/live';
+import { liveSessionsDir } from '../../bridge/claude-layout.mjs';
+import { BridgeClient } from './bridge';
+import {
+  NotInstalledError,
+  SettingsError,
+  applyPlan,
+  describePlan,
+  installDir,
+  planInstall,
+  planIsEmpty,
+  planUninstall,
+  settingsLocations,
+  sharedWithOurs,
+  tilde,
+  type InstallPlan,
+  type SettingsLocation,
+} from './bridgeInstall';
 
-export const REQUESTS_FILE = '.workflow-requests.jsonl';
-export const ACKS_FILE = path.join('.claude', 'workflow-control', 'acks.jsonl');
+export { REQUESTS_FILE } from './bridge';
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500);
+/** globalState key: the script hash for which the user declined the "Update bridge" offer. */
+const DECLINED_KEY = 'workflowLens.bridgeUpdateDeclined';
+
+export interface ControlOptions {
+  configDir: () => string;
+  projectsDir: () => string;
+  /** The extension's install folder (its bridge/ folder holds the scripts to install). */
+  extensionPath: string;
+  version: string;
+  memento: vscode.Memento;
+}
+
+const fileFolders = () => (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
 
 export class ControlClient implements vscode.Disposable {
-  readonly states = new Map<string, ControlRequestState>();
-  private acks: JsonlTail;
-  private timers = new Map<string, NodeJS.Timeout>();
-  private watcher?: fs.FSWatcher;
-  private poll?: NodeJS.Timeout;
+  private readonly core: BridgeClient;
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
+  private readonly disposables: vscode.Disposable[] = [];
+  private watchers: vscode.Disposable[] = [];
+  private recheckTimer?: NodeJS.Timeout;
+  private offered = '';
 
-  constructor(private readonly root: string) {
-    this.acks = new JsonlTail(path.join(root, ACKS_FILE));
-    this.acks.readNew(); // skip history
-    const dir = path.dirname(path.join(root, ACKS_FILE));
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-      this.watcher = fs.watch(dir, () => this.readAcks());
-      this.watcher.on('error', () => {});
-    } catch {
-      /* polling fallback below */
-    }
-    this.poll = setInterval(() => this.readAcks(), 2000);
+  /** Creates nothing on disk: the key and the control files appear with the first request or the install. */
+  constructor(private readonly opts: ControlOptions) {
+    this.core = new BridgeClient({
+      configDir: opts.configDir,
+      projectsDir: opts.projectsDir,
+      bridgeSource: () => ({ dir: path.join(opts.extensionPath, 'bridge'), version: opts.version }),
+      folders: () => fileFolders().map((f) => f.uri.fsPath),
+      timeoutMs: () => {
+        const s = Number(vscode.workspace.getConfiguration('workflowLens').get<number>('bridgeTimeoutSeconds', 6));
+        return (isFinite(s) ? Math.min(60, Math.max(2, s)) : 6) * 1000;
+      },
+      liveSessions: () => {
+        const dir = opts.configDir();
+        // Without a sessions folder (older Claude Code, other config folder) liveness is unknown.
+        if (!fs.existsSync(liveSessionsDir(dir))) return null;
+        return new Set(liveSessions(dir).keys());
+      },
+      fallback: (prompt, reason) => this.openFallback(prompt, reason),
+      notify: (level, message) => {
+        if (level === 'warn') void vscode.window.showWarningMessage(`Workflow Lens: ${message}`);
+        else void vscode.window.showInformationMessage(`Workflow Lens: ${message}`);
+      },
+      onChange: () => this.emitter.fire(),
+    });
+    this.core.refreshBridge();
+    this.rewatch();
+    this.disposables.push(
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        this.rewatch();
+        this.scheduleRecheck(0);
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (!e.affectsConfiguration('workflowLens.claudeProjectsDir')) return;
+        this.rewatch();
+        this.scheduleRecheck(0);
+      }),
+    );
+    // Offer an update shortly after startup when the installed copy is older than this extension.
+    this.scheduleRecheck(3000);
   }
 
   dispose() {
-    this.watcher?.close();
-    if (this.poll) clearInterval(this.poll);
-    this.timers.forEach((t) => clearTimeout(t));
+    if (this.recheckTimer) clearTimeout(this.recheckTimer);
+    for (const d of [...this.watchers, ...this.disposables]) d.dispose();
+    this.core.dispose();
     this.emitter.dispose();
   }
 
   list(): ControlRequestState[] {
-    return [...this.states.values()].sort((a, b) => b.requestedAt - a.requestedAt).slice(0, 20);
+    return this.core.list();
   }
 
   bridgeInfo(): BridgeInfo {
-    for (const f of ['.claude/settings.local.json', '.claude/settings.json']) {
-      try {
-        const txt = fs.readFileSync(path.join(this.root, f), 'utf8');
-        if (txt.includes('FileChanged') && txt.includes(REQUESTS_FILE)) return { installed: true, detail: f };
-      } catch {
-        /* missing */
-      }
-    }
-    return { installed: false, detail: 'No FileChanged hook for .workflow-requests.jsonl in .claude/settings(.local).json' };
+    return this.core.bridgeInfo();
   }
 
   async send(run: RunView, action: ControlAction): Promise<void> {
-    const id = crypto.randomUUID();
-    const now = Date.now();
-    const state: ControlRequestState = { id, runId: run.runId, action, workflowName: run.name, state: 'queued', requestedAt: now, updatedAt: now };
-    this.states.set(id, state);
-    this.emitter.fire();
+    await this.core.send(run, action);
+  }
 
-    const bridge = this.bridgeInfo();
-    if (!bridge.installed) {
-      await this.fallback(state, run, 'Hook bridge not installed');
-      return;
-    }
-    const req = {
-      v: 1,
-      id,
-      action,
-      runId: run.runId,
-      workflowName: run.name,
-      scriptPath: run.scriptPath ?? '',
-      sessionId: run.sessionId,
-      requestedAt: new Date(now).toISOString(),
+  // ---------------------------------------------------------------- health
+
+  /** Settings files of every folder, the user settings and the installed copy (non-recursive outside the workspace). */
+  private rewatch() {
+    for (const w of this.watchers) w.dispose();
+    this.watchers = [];
+    const watch = (base: vscode.WorkspaceFolder | string, glob: string) => {
+      const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(typeof base === 'string' ? vscode.Uri.file(base) : base, glob));
+      const on = () => this.scheduleRecheck(500);
+      w.onDidCreate(on);
+      w.onDidChange(on);
+      w.onDidDelete(on);
+      this.watchers.push(w);
     };
+    for (const f of fileFolders()) watch(f, '.claude/{settings.json,settings.local.json}');
+    const configDir = this.opts.configDir();
+    watch(configDir, 'settings.json');
+    watch(path.join(configDir, 'workflow-lens'), '{bridge.key,bridge}');
+    watch(installDir(configDir), '*');
+  }
+
+  private scheduleRecheck(delay: number) {
+    if (this.recheckTimer) clearTimeout(this.recheckTimer);
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = undefined;
+      this.recheck();
+    }, delay);
+  }
+
+  /** Checks the bridge again; tells the views when the result changed and offers an update when outdated. */
+  recheck() {
+    if (this.core.refreshBridge()) this.emitter.fire();
+    this.offerUpdate();
+  }
+
+  private offerUpdate() {
+    const info = this.core.bridgeInfo();
+    if (info.state !== 'outdated') return;
+    const stamp = this.core.currentStamp()?.hash ?? '';
+    const key = `${stamp}|${info.reason ?? ''}`;
+    if (this.offered === key || this.opts.memento.get<string>(DECLINED_KEY) === stamp) return;
+    this.offered = key;
+    const update = 'Update bridge';
+    const never = "Don't ask again";
+    void vscode.window.showInformationMessage(`Workflow Lens: the hook bridge is outdated: ${info.reason ?? 'its scripts differ from this extension'}.`, update, never).then((c) => {
+      if (c === update) void this.installBridge({ update: true });
+      else if (c === never) void this.opts.memento.update(DECLINED_KEY, stamp);
+    });
+  }
+
+  // ---------------------------------------------------------------- install / uninstall
+
+  /**
+   * Install Hook Bridge…: asks where (this project's settings.local.json, the user settings, or the
+   * existing installation), shows exactly what will change in a modal confirmation, then copies
+   * the scripts and merges the hook entries. `update`: update the existing installation directly.
+   */
+  async installBridge(arg?: { update?: boolean }): Promise<void> {
+    const ctx = this.core.healthCtx();
+    const roots = fileFolders().map((f) => f.uri.fsPath);
+    let target: SettingsLocation | undefined;
+    if (!arg?.update) {
+      const pick = await this.pickTarget(roots);
+      if (!pick) return;
+      target = pick === 'update' ? undefined : pick;
+    }
+    let plan: InstallPlan;
     try {
-      fs.appendFileSync(path.join(this.root, REQUESTS_FILE), JSON.stringify(req) + '\n');
+      plan = planInstall(ctx, roots, target);
     } catch (e) {
-      await this.fallback(state, run, `Could not write request: ${(e as Error).message}`);
+      if (e instanceof NotInstalledError && !target) return this.installBridge();
+      void vscode.window.showErrorMessage(`Workflow Lens: the hook bridge cannot be installed: ${msg(e)}`, { modal: true });
       return;
     }
-    const secs = vscode.workspace.getConfiguration('workflowLens').get<number>('bridgeTimeoutSeconds', 6);
-    this.timers.set(
-      id,
-      setTimeout(() => {
-        const s = this.states.get(id);
-        if (s && s.state === 'queued') void this.fallback(s, run, `No response from the hook bridge after ${secs}s`);
-      }, secs * 1000),
-    );
-  }
-
-  private readAcks() {
-    let changed = false;
-    for (const a of this.acks.readNew().entries as Array<{ id?: string; status?: string; note?: string }>) {
-      const s = a && typeof a.id === 'string' ? this.states.get(a.id) : undefined;
-      if (!s) continue;
-      const status = String(a.status ?? '');
-      if (!['delivered', 'done', 'failed', 'rejected'].includes(status)) continue;
-      // Never move backwards (e.g. a late "delivered" after "done").
-      if (s.state === 'done' || s.state === 'failed') continue;
-      s.state = status === 'rejected' ? 'failed' : (status as ControlRequestState['state']);
-      s.note = typeof a.note === 'string' ? a.note.slice(0, 300) : s.note;
-      s.updatedAt = Date.now();
-      changed = true;
-      if (s.state !== 'queued') {
-        const t = this.timers.get(s.id);
-        if (t) clearTimeout(t);
-      }
-      if (s.state === 'done') void vscode.window.showInformationMessage(`Workflow Lens: ${verb(s.action)} "${s.workflowName}" done${s.note ? ` — ${s.note}` : ''}`);
-      if (s.state === 'failed') void vscode.window.showWarningMessage(`Workflow Lens: ${verb(s.action)} "${s.workflowName}" failed${s.note ? ` — ${s.note}` : ''}`);
+    if (planIsEmpty(plan)) {
+      this.recheck();
+      const info = this.core.bridgeInfo();
+      const left = plan.skipped.length ? ` Left alone: ${plan.skipped.join('; ')}.` : '';
+      void vscode.window.showInformationMessage(
+        info.state === 'installed'
+          ? `Workflow Lens: the hook bridge is installed and up to date (${info.detail}).${left}`
+          : `Workflow Lens: nothing to change in the settings, but the bridge is ${info.state}: ${info.reason ?? info.detail}.${left}`,
+      );
+      return;
     }
-    if (changed) this.emitter.fire();
+    const verb = target && plan.files.some((f) => f.op === 'install') ? 'Install' : 'Update';
+    const ok = await vscode.window.showWarningMessage(`${verb} the Workflow Lens hook bridge?`, { modal: true, detail: describePlan(plan, ctx.configDir).join('\n') }, verb);
+    if (ok !== verb) return;
+    try {
+      const r = applyPlan(plan, ctx);
+      this.recheck();
+      const where = r.files.map((f) => tilde(f.file)).join(', ') || this.core.bridgeInfo().detail || 'settings unchanged';
+      const backups = r.files.filter((f) => f.backup).length;
+      const docs = 'Open setup notes';
+      void vscode.window
+        .showInformationMessage(
+          `Workflow Lens: hook bridge ${verb === 'Install' ? 'installed' : 'updated'} (${where})${backups ? `; previous settings backed up in ${tilde(path.dirname(r.files.find((f) => f.backup)!.backup!))}` : ''}. Claude Code sessions load the hooks when they reload their settings; restart a session if requests time out.`,
+          docs,
+        )
+        .then((c) => {
+          if (c === docs) this.openDocs();
+        });
+    } catch (e) {
+      this.recheck();
+      void vscode.window.showErrorMessage(`Workflow Lens: the hook bridge install stopped: ${msg(e)}`, { modal: true });
+    }
   }
 
-  private async fallback(state: ControlRequestState, run: RunView, reason: string) {
-    state.state = 'fallback';
-    state.note = reason;
-    state.updatedAt = Date.now();
-    this.emitter.fire();
-    const prompt = fallbackPrompt(run, state.action);
+  private async pickTarget(roots: string[]): Promise<SettingsLocation | 'update' | undefined> {
+    type Item = vscode.QuickPickItem & { pick: SettingsLocation | 'update' };
+    const configDir = this.opts.configDir();
+    const info = this.core.bridgeInfo();
+    const items: Item[] = [];
+    let canUpdate = false;
+    try {
+      planInstall(this.core.healthCtx(), roots);
+      canUpdate = true;
+    } catch {
+      /* nothing installed to update (or the install itself would fail: shown once a target is picked) */
+    }
+    if (canUpdate) {
+      items.push({
+        label: `$(sync) ${info.state === 'broken' ? 'Repair' : 'Update'} the existing installation`,
+        description: info.detail,
+        detail: info.reason ? `${cap(info.state ?? 'outdated')}: ${info.reason}` : 'Copy the current scripts and bring every Workflow Lens hook up to date, in place.',
+        pick: 'update',
+      });
+    }
+    for (const root of roots) {
+      const loc = settingsLocations(configDir, root)[2];
+      items.push({
+        label: `$(folder) This project${roots.length > 1 ? `: ${path.basename(root)}` : ''}`,
+        description: tilde(loc.file),
+        detail: 'Only this project. settings.local.json is your personal project settings file (not committed).',
+        pick: loc,
+      });
+    }
+    const user = settingsLocations(configDir)[0];
+    items.push({ label: '$(account) All projects', description: tilde(user.file), detail: 'Your user settings: every project you open in Claude Code.', pick: user });
+    // The shared (usually committed) project settings are only changed when chosen here.
+    for (const loc of sharedWithOurs(configDir, roots)) {
+      items.push({
+        label: `$(repo) Shared project settings${roots.length > 1 ? `: ${path.basename(loc.root!)}` : ''}`,
+        description: tilde(loc.file),
+        detail: 'Update the Workflow Lens hooks in .claude/settings.json. This file is usually committed: the change applies to everyone who uses the repository.',
+        pick: loc,
+      });
+    }
+    const p = await vscode.window.showQuickPick(items, { title: 'Install the Workflow Lens hook bridge', placeHolder: 'Which Claude Code settings file should load the bridge hooks?' });
+    return p?.pick;
+  }
+
+  /** Uninstall Hook Bridge…: removes only our hook entries, from the settings files the user keeps selected. */
+  async uninstallBridge(): Promise<void> {
+    const ctx = this.core.healthCtx();
+    let plan: InstallPlan;
+    try {
+      plan = planUninstall(ctx, fileFolders().map((f) => f.uri.fsPath));
+    } catch (e) {
+      void vscode.window.showErrorMessage(`Workflow Lens: ${msg(e)}`);
+      return;
+    }
+    if (!plan.files.length) {
+      void vscode.window.showInformationMessage(`Workflow Lens: no Workflow Lens hooks in the user or project settings${plan.skipped.length ? ` (left alone: ${plan.skipped.join('; ')})` : ''}.`);
+      return;
+    }
+    let files = plan.files;
+    if (files.length > 1) {
+      const picked = await vscode.window.showQuickPick(
+        // Shared project settings (usually committed) are only changed when ticked.
+        files.map((f) => ({ label: tilde(f.loc.file), description: f.loc.scope === 'project' ? `${f.loc.label} (shared, usually committed)` : f.loc.label, picked: f.loc.scope !== 'project', file: f })),
+        { canPickMany: true, title: 'Uninstall the Workflow Lens hook bridge', placeHolder: 'Remove the Workflow Lens hooks from these settings files' },
+      );
+      if (!picked?.length) return;
+      files = picked.map((p) => p.file);
+    }
+    const chosen = { ...plan, files };
+    const detail = [
+      ...describePlan(chosen, ctx.configDir),
+      '',
+      `The scripts stay in ${tilde(installDir(ctx.configDir))}, since other projects may use them. Delete ${tilde(path.dirname(installDir(ctx.configDir)))} to remove them, the key and the backups.`,
+    ].join('\n');
+    const ok = await vscode.window.showWarningMessage('Remove the Workflow Lens hooks?', { modal: true, detail }, 'Remove');
+    if (ok !== 'Remove') return;
+    try {
+      const r = applyPlan(chosen, ctx);
+      this.recheck();
+      void vscode.window.showInformationMessage(`Workflow Lens: removed the bridge hooks from ${r.files.map((f) => tilde(f.file)).join(', ') || 'nothing (already gone)'}.`);
+    } catch (e) {
+      this.recheck();
+      void vscode.window.showErrorMessage(`Workflow Lens: the uninstall stopped: ${e instanceof SettingsError ? e.message : msg(e)}`, { modal: true });
+    }
+  }
+
+  openDocs() {
+    void vscode.commands.executeCommand('markdown.showPreview', vscode.Uri.file(path.join(this.opts.extensionPath, 'bridge', 'README.md')));
+  }
+
+  // ---------------------------------------------------------------- fallback
+
+  private async openFallback(prompt: string, reason: string) {
     await vscode.env.clipboard.writeText(prompt);
     const opened = await openClaudeChat(prompt);
-    void vscode.window.showInformationMessage(
-      `Workflow Lens: ${reason}. ${opened ? 'Opened the Claude chat with the request prefilled — press Enter to send it.' : 'The request was copied to the clipboard — paste it into the Claude chat.'}`,
-    );
-  }
-}
-
-const verb = (a: ControlAction) => (a === 'stop' ? 'Stop' : a === 'resume' ? 'Resume' : 'Restart');
-
-export function fallbackPrompt(run: RunView, action: ControlAction): string {
-  const id = `"${run.name}" (run ${run.runId})`;
-  const script = run.scriptPath ? JSON.stringify(run.scriptPath) : '<script path unknown>';
-  switch (action) {
-    case 'stop':
-      return `Workflow Lens request: stop the workflow ${id} with TaskStop, using the task ID you launched it with.`;
-    case 'resume':
-      return `Workflow Lens request: resume the workflow ${id}: Workflow({scriptPath: ${script}, resumeFromRunId: "${run.runId}"}). Stop it first if it is still running.`;
-    case 'restart':
-      return `Workflow Lens request: restart the workflow ${id} from scratch: Workflow({scriptPath: ${script}}). Stop the current run first if it is still running.`;
+    const state = this.core.bridgeInfo().state;
+    const fix = state === 'off' ? 'Install hook bridge…' : state === 'broken' ? 'Repair hook bridge…' : state === 'outdated' ? 'Update hook bridge…' : undefined;
+    void vscode.window
+      .showInformationMessage(
+        `Workflow Lens: ${cap(reason)}. ${opened ? 'Opened the Claude chat with the request prefilled — press Enter to send it.' : 'The request was copied to the clipboard — paste it into the Claude chat.'}`,
+        ...(fix ? [fix] : []),
+      )
+      .then((c) => {
+        if (fix && c === fix) void this.installBridge({ update: state === 'outdated' });
+      });
   }
 }
 
