@@ -203,6 +203,8 @@ export class TranscriptCode {
   readonly commits: CommitRecord[] = [];
   readonly files = new Map<string, FileTouch>();
   readonly worktrees: WorktreeEntry[] = [];
+  /** The worktree the session is in now (its latest `worktree-state` record; null on leaving). */
+  currentWorktree?: string;
   lastAt?: number;
   private pending = new Map<string, Pending>();
 
@@ -283,6 +285,8 @@ export class TranscriptCode {
       }
       case 'worktree-state': {
         const w = parseWorktreeState(e, this.sessionId, at);
+        if (w) this.currentWorktree = w.path;
+        else if (e.worktreeSession === null) this.currentWorktree = undefined;
         if (!w || this.worktrees.some((x) => x.path === w.path)) return false;
         this.worktrees.push(w);
         return true;
@@ -569,6 +573,14 @@ export class CodeScanner {
     return [...by.values()].filter((s) => s.transcripts.some((t) => t.prLinks.size || t.prCreated.size || t.commits.length || t.files.size || t.worktrees.length));
   }
 
+  /** The sessions whose latest `worktree-state` record says they are in this worktree (a path, or a test on the path). */
+  sessionsInWorktree(wt: string | ((p: string) => boolean)): string[] {
+    const is = typeof wt === 'string' ? (p: string) => p === wt : wt;
+    const out = new Set<string>();
+    for (const f of this.files.values()) if (f.kind === 'main' && f.currentWorktree !== undefined && is(f.currentWorktree)) out.add(f.sessionId);
+    return [...out];
+  }
+
   /** Every `worktree-state` entry found, by worktree path (the first session that entered it). */
   worktreeEntries(): Map<string, WorktreeEntry> {
     const out = new Map<string, WorktreeEntry>();
@@ -718,12 +730,12 @@ export function sessionCommits(s: SessionFindings, actorOf: (t: TranscriptCode) 
 }
 
 /** Looks a commit id up: its hash and the folders to try (the commit's own, then the record's cwd). */
-export function findCommit(sessions: SessionFindings[], id: string): { sha: string; dirs: string[] } | undefined {
+export function findCommit(sessions: SessionFindings[], id: string): { sha: string; subject: string; dirs: string[] } | undefined {
   for (const s of sessions) {
     for (const t of s.transcripts) {
       for (const c of t.commits) {
         if (commitId(s.sessionId, c.sha, c.repoDir ?? c.cwd) !== id) continue;
-        return { sha: c.sha, dirs: [...new Set([c.repoDir, c.cwd].filter((d): d is string => !!d))] };
+        return { sha: c.sha, subject: c.subject, dirs: [...new Set([c.repoDir, c.cwd].filter((d): d is string => !!d))] };
       }
     }
   }

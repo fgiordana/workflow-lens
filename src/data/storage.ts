@@ -2,14 +2,17 @@
 // ones, other files), the other folders of the config folder, and background task outputs in
 // Claude Code's temp folder; plus the checks and the archive step of "clean up old sessions".
 // Sizes are computed asynchronously (bounded, cancellable, with progress). Nothing here deletes
-// anything: the host moves checked files to the trash. No VS Code dependency.
+// any of Claude Code's files (only an incomplete archive it created itself): the host moves
+// checked files to the trash. No VS Code dependency.
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PROJECT_SLUG_RE, SESSION_ID_RE, sessionIdOfTranscript } from '../../bridge/claude-layout.mjs';
 import type { CleanupList, StorageFolder, StorageProject, StorageSession, StorageView } from '../shared/code';
+import { MAX_CLEANUP_BATCH } from '../shared/code';
 import { pathSize, type SizeResult } from './diskUsage';
-import { run } from './exec';
+import { quietEnv, run } from './exec';
 
 /** What Claude Code keeps in the config folder's entries, when known. */
 export const FOLDER_ABOUT: Record<string, string> = {
@@ -228,7 +231,8 @@ export function cleanupCandidates(slug: string, sessions: StorageSession[], days
     if (s.mtime < cutoff) out.push(s);
   }
   out.sort((a, b) => a.mtime - b.mtime);
-  return { slug, days, sessions: out, skipped };
+  const more = out.length - MAX_CLEANUP_BATCH;
+  return { slug, days, sessions: more > 0 ? out.slice(0, MAX_CLEANUP_BATCH) : out, skipped, more: more > 0 ? more : undefined };
 }
 
 const inside = (root: string, p: string) => p !== root && p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
@@ -321,17 +325,40 @@ export function archiveName(slug: string, now = new Date()): string {
 export async function writeArchive(baseDir: string, names: string[], outFile: string, opts: { tar?: string; timeoutMs?: number } = {}): Promise<{ ok: true; bytes: number } | { error: string }> {
   if (!names.length) return { error: 'nothing to archive' };
   if (names.some((n) => !/^[0-9a-f-]{36}(\.jsonl)?$/.test(n))) return { error: 'unexpected file name' };
-  if (fs.existsSync(outFile)) return { error: `${outFile} already exists` };
+  // The file is created here, exclusively (never overwriting, no race with another writer) and
+  // readable by its owner only, like the transcripts; tar writes the archive to its standard
+  // output, which is that file (so the path is never opened again for writing).
+  let fd: number;
+  try {
+    fd = fs.openSync(outFile, 'wx', 0o600);
+  } catch (e) {
+    return { error: (e as NodeJS.ErrnoException).code === 'EEXIST' ? `${outFile} already exists` : `the archive cannot be created (${(e as Error).message})` };
+  }
+  // An archive that failed is incomplete: the file this call created is removed.
+  const fail = (error: string) => {
+    try {
+      fs.unlinkSync(outFile);
+    } catch {
+      /* already gone */
+    }
+    return { error };
+  };
   const tar = opts.tar ?? 'tar';
   const timeoutMs = opts.timeoutMs ?? 30 * 60e3;
-  const w = await run(tar, ['-czf', outFile, '-C', baseDir, ...names], { timeoutMs, maxBuffer: 16 * 1024 * 1024 });
-  if (w.missing) return { error: 'tar is not installed or not on the PATH' };
-  if (w.code !== 0) return { error: `tar failed: ${w.stderr.split('\n')[0]?.slice(0, 300) || `exit code ${w.code}`}` };
+  let w: Awaited<ReturnType<typeof tarToFd>>;
+  try {
+    w = await tarToFd(tar, ['-czf', '-', '-C', baseDir, ...names], fd, timeoutMs);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (w.missing) return fail('tar is not installed or not on the PATH');
+  if (w.timedOut) return fail('tar did not finish in time');
+  if (w.code !== 0) return fail(`tar failed: ${w.stderr.split('\n')[0]?.slice(0, 300) || `exit code ${w.code}`}`);
   const l = await run(tar, ['-tzf', outFile], { timeoutMs, maxBuffer: 256 * 1024 * 1024 });
-  if (l.code !== 0) return { error: `the archive could not be read back: ${l.stderr.split('\n')[0]?.slice(0, 300) ?? ''}` };
+  if (l.code !== 0) return fail(`the archive could not be read back: ${l.stderr.split('\n')[0]?.slice(0, 300) ?? ''}`);
   const listed = new Set(l.stdout.split('\n').map((s) => s.replace(/^\.\//, '').replace(/\/$/, '').split('/')[0]));
   const missing = names.filter((n) => !listed.has(n));
-  if (missing.length) return { error: `the archive is missing ${missing.length} of the ${names.length} entries` };
+  if (missing.length) return fail(`the archive is missing ${missing.length} of the ${names.length} entries`);
   let bytes = 0;
   try {
     bytes = fs.statSync(outFile).size;
@@ -339,6 +366,37 @@ export async function writeArchive(baseDir: string, names: string[], outFile: st
     return { error: 'the archive was not written' };
   }
   return { ok: true, bytes };
+}
+
+/** Runs tar (argument list, no shell) with its standard output going to an open file. */
+function tarToFd(tar: string, args: string[], fd: number, timeoutMs: number): Promise<{ code: number; stderr: string; missing?: boolean; timedOut?: boolean }> {
+  return new Promise((resolve) => {
+    let stderr = '';
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const done = (r: { code: number; stderr: string; missing?: boolean; timedOut?: boolean }) => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      resolve(r);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(tar, args, { stdio: ['ignore', fd, 'pipe'], shell: false, windowsHide: true, env: quietEnv() });
+    } catch (e) {
+      done({ code: -1, stderr: (e as Error).message, missing: (e as NodeJS.ErrnoException).code === 'ENOENT' });
+      return;
+    }
+    // A timer of our own (spawn's timeout option keeps its timer when the program is missing).
+    timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    child.stderr?.on('data', (d: Buffer) => {
+      if (stderr.length < 64 * 1024) stderr += d.toString('utf8');
+    });
+    child.on('error', (e: NodeJS.ErrnoException) => done({ code: -1, stderr: e.message, missing: e.code === 'ENOENT' }));
+    child.on('close', (code) => done({ code: code ?? -1, stderr, timedOut }));
+  });
 }
 
 /** A session's title from the end (else the start) of its transcript (the latest ai-title record). */

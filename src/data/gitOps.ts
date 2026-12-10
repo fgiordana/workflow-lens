@@ -120,7 +120,8 @@ export async function defaultBranchOf(repo: string, mainBranch?: string): Promis
 
 /** `git status --porcelain` of a worktree: its uncommitted changes (untracked files included). */
 export async function worktreeChanges(wtPath: string, signal?: AbortSignal): Promise<string[] | { error: string }> {
-  const r = await git(wtPath, ['status', '--porcelain=v1', '--ignore-submodules=dirty'], 30_000, signal);
+  // Submodule changes count (git's own clean check before removing a worktree ignores none).
+  const r = await git(wtPath, ['status', '--porcelain=v1', '--ignore-submodules=none'], 30_000, signal);
   if (r.code !== 0) return { error: r.stderr.split('\n')[0]?.slice(0, 300) || 'git status failed.' };
   return parseStatusPorcelain(r.stdout);
 }
@@ -210,7 +211,7 @@ export async function repoWorktrees(repo: string, opts: { concurrency?: number }
  * Checks a folder is a linked worktree of the repository (not the main one): its `.git` is a file
  * pointing into <commonDir>/worktrees/. Returns its real path, or why not.
  */
-export function checkLinkedWorktree(wtPath: string, commonDir: string): { real: string } | { error: string } {
+export function checkLinkedWorktree(wtPath: string, commonDir: string): { real: string; admin: string } | { error: string } {
   if (!path.isAbsolute(wtPath) || wtPath.includes('\0')) return { error: 'The path is not absolute.' };
   let st: fs.Stats;
   try {
@@ -248,7 +249,102 @@ export function checkLinkedWorktree(wtPath: string, commonDir: string): { real: 
   const worktrees = path.join(realCommon, 'worktrees');
   if (path.dirname(gitdir) !== worktrees) return { error: 'Its .git file points outside this repository’s worktrees.' };
   if (real === path.dirname(realCommon)) return { error: 'This is the main worktree.' };
-  return { real };
+  return { real, admin: gitdir };
+}
+
+/**
+ * git's own folder for a linked worktree (<commonDir>/worktrees/<id>, holding its index, HEAD,
+ * reflog and submodule repositories), found by its `gitdir` file; works when the worktree
+ * folder is gone.
+ */
+export function worktreeAdminDir(commonDir: string, wtPath: string): string | undefined {
+  let base: string;
+  try {
+    base = path.join(fs.realpathSync(commonDir), 'worktrees');
+  } catch {
+    return undefined;
+  }
+  const want = path.resolve(wtPath);
+  let wantReal = want;
+  try {
+    wantReal = fs.realpathSync(want);
+  } catch {
+    /* gone */
+  }
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(base);
+  } catch {
+    return undefined;
+  }
+  for (const n of names) {
+    const dir = path.join(base, n);
+    let text = '';
+    try {
+      text = fs.readFileSync(path.join(dir, 'gitdir'), 'utf8').slice(0, 8192).trim();
+    } catch {
+      continue;
+    }
+    if (!text) continue;
+    const wt = path.dirname(path.resolve(dir, text));
+    if (wt === want || wt === wantReal) return dir;
+  }
+  return undefined;
+}
+
+/**
+ * Whether a worktree has submodules, as git checks before removing one: a `modules` folder in its
+ * admin folder (submodule repositories, which removing the worktree deletes), or gitlinks
+ * (mode 160000) in its index. An error when the index cannot be read.
+ */
+export async function worktreeSubmodules(wtPath: string | undefined, admin: string | undefined): Promise<{ found: boolean; error?: string }> {
+  if (admin) {
+    try {
+      fs.lstatSync(path.join(admin, 'modules'));
+      return { found: true };
+    } catch {
+      /* none */
+    }
+  }
+  if (!wtPath || !fs.existsSync(wtPath)) return { found: false };
+  const r = await run('git', ['ls-files', '--stage'], { cwd: wtPath, timeoutMs: 30_000, maxBuffer: 256 * 1024 * 1024 });
+  if (r.code !== 0) return { found: false, error: r.missing ? 'git is not installed or not on the PATH.' : r.stderr.split('\n')[0]?.slice(0, 300) || 'git ls-files failed.' };
+  return { found: /^160000 /m.test(r.stdout) };
+}
+
+export interface RemovalFacts {
+  /** The worktree's real path (undefined when its folder is gone). */
+  real?: string;
+  /** Real paths of the repository's other listed worktrees. */
+  others: string[];
+  /** The workflow run the worktree belongs to, when known. */
+  run?: { name: string; status: string };
+  /** Open Claude Code sessions working in the worktree. */
+  liveSessions: string[];
+  submodules: { found: boolean; error?: string };
+  /** Real paths of this window's workspace folders. */
+  workspaceFolders: string[];
+}
+
+const within = (root: string, p: string) => p !== root && p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
+/**
+ * Whether a worktree may be removed now: never while a run or a session works in it, while it
+ * holds other worktrees, or with submodules (whose repositories git keeps in its admin folder and
+ * would delete for good). An open workspace folder there is only a warning.
+ */
+export function removalVerdict(f: RemovalFacts): { refuse?: string; warnings: string[] } {
+  const warnings: string[] = [];
+  if (f.run && (f.run.status === 'running' || f.run.status === 'stalled')) return { refuse: `the workflow run ${f.run.name} that uses it is still ${f.run.status === 'stalled' ? 'running (quiet)' : 'running'}`, warnings };
+  if (f.liveSessions.length) return { refuse: `${f.liveSessions.length === 1 ? 'a Claude Code session is' : `${f.liveSessions.length} Claude Code sessions are`} open in it (${f.liveSessions.map((s) => s.slice(0, 8)).join(', ')})`, warnings };
+  if (f.submodules.error) return { refuse: `could not check it for submodules (${f.submodules.error})`, warnings };
+  if (f.submodules.found) return { refuse: 'it has submodules: git keeps their repositories (with any unpushed commits) in its own folder for this worktree and removing the worktree deletes them for good. Remove it with git by hand if you are sure', warnings };
+  if (f.real) {
+    const nested = f.others.filter((o) => within(f.real!, o));
+    if (nested.length) return { refuse: `other worktrees are inside it (${nested.slice(0, 5).join(', ')}${nested.length > 5 ? ', …' : ''}); remove them first`, warnings };
+    for (const ws of f.workspaceFolders) if (ws === f.real || within(f.real, ws)) warnings.push(`${ws} is open in this window as a workspace folder; it will be missing.`);
+  }
+  return { warnings };
 }
 
 /** The commit is an ancestor of (merged into) the branch. */
@@ -273,10 +369,31 @@ export async function gitDeleteMergedBranch(repo: string, branch: string): Promi
 
 export const SHA_RE = /^[0-9a-f]{7,64}$/;
 
-/** `git show` of a commit (stat and patch, no external diff or text conversion), cut at maxBytes. */
-export async function gitShow(dir: string, sha: string, maxBytes = 4 * 1024 * 1024): Promise<{ text: string } | { error: string }> {
+/** Two commit subjects are the same (spacing aside; a long one may have been cut in the transcript). */
+export function sameSubject(a: string, b: string): boolean {
+  const n = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const x = n(a);
+  const y = n(b);
+  if (x === y) return true;
+  const [short, long] = x.length <= y.length ? [x, y] : [y, x];
+  return short.length >= 12 && long.startsWith(short.replace(/(\.\.\.|…)$/, ''));
+}
+
+/**
+ * `git show` of a commit (stat and patch, no external diff or text conversion), cut at maxBytes.
+ * The hash must name a commit (`<sha>^{commit}`, unambiguous), and when `subject` is given its
+ * subject must match: a short hash in another repository can name a different commit.
+ */
+export async function gitShow(dir: string, sha: string, opts: { subject?: string; maxBytes?: number } = {}): Promise<{ text: string } | { error: string; mismatch?: boolean }> {
   if (!SHA_RE.test(sha)) return { error: 'Not a commit hash.' };
-  const r = await run('git', ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--format=fuller', sha, '--'], { cwd: dir, timeoutMs: 20_000, maxBuffer: maxBytes });
+  const maxBytes = opts.maxBytes ?? 4 * 1024 * 1024;
+  const id = await git(dir, ['show', '-s', '--no-color', '--format=%H%x00%s', `${sha}^{commit}`, '--']);
+  if (id.missing) return { error: 'git is not installed or not on the PATH.' };
+  if (id.code !== 0) return { error: id.stderr.split('\n')[0]?.slice(0, 300) || 'Not a commit of this repository.' };
+  const [full, subject = ''] = id.stdout.replace(/\n$/, '').split('\0');
+  if (!/^[0-9a-f]{40,64}$/.test(full ?? '')) return { error: 'Not a commit of this repository.' };
+  if (opts.subject !== undefined && !sameSubject(subject, opts.subject)) return { error: `${sha} is a different commit here ("${subject.slice(0, 80)}").`, mismatch: true };
+  const r = await run('git', ['show', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--format=fuller', full, '--'], { cwd: dir, timeoutMs: 20_000, maxBuffer: maxBytes });
   if (r.overflow) return { text: `${r.stdout}\n\n… (cut at ${Math.round(maxBytes / 1024 / 1024)} MB)` };
   if (r.code !== 0) return { error: r.missing ? 'git is not installed or not on the PATH.' : r.stderr.split('\n')[0]?.slice(0, 300) || 'git show failed.' };
   return { text: r.stdout };
