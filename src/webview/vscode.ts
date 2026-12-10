@@ -1,4 +1,5 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { HealthUi } from '../shared/health';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -33,9 +34,11 @@ export interface UiState {
   inspectorTab: 'activity' | 'prompt' | 'output' | 'files' | 'images' | 'tokens' | 'requests';
   /** Sidebar width in px set by dragging the separator; undefined = the layout default. */
   sidebarWidth?: number;
+  /** Health section: tab, scope and selections (validated with healthUiOf when read). */
+  health?: HealthUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'health'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {

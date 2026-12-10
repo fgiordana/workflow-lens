@@ -10,6 +10,7 @@ import { ControlClient } from './control';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
+import { HealthModel, setHealthModel } from './health';
 import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
@@ -198,6 +199,10 @@ export function activate(ctx: vscode.ExtensionContext) {
   const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, skills, roots(), sel);
   registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
   registerSkillCommands(ctx, skills, (skill?: SkillRef) => showPanel({ section: 'skills', skill }));
+  // Health (Problems / Hooks / MCP): transcripts are scanned only while the dashboard shows the section.
+  const health = new HealthModel({ projectsDir, configDir: () => path.dirname(projectsDir()), folders: () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) });
+  setHealthModel(health);
+  ctx.subscriptions.push(health, { dispose: () => setHealthModel(undefined) }, vscode.commands.registerCommand('workflowLens.showHealth', () => showPanel({ section: 'health' })));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
     if (!arg || typeof arg !== 'object') return undefined;
