@@ -1,4 +1,4 @@
-import type { AgentRef, DefRef, Section, TaskRef, WebviewToHost } from '../shared/protocol';
+import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -25,6 +25,8 @@ export interface UiState {
   task?: TaskRef | null;
   /** Subagents section: the selected definition. */
   def?: DefRef | null;
+  /** Skills section: the selected skill. */
+  skill?: SkillRef | null;
   filter: 'active' | 'finished' | 'all';
   search: string;
   tab: 'timeline' | 'logs' | 'result';
@@ -33,7 +35,7 @@ export interface UiState {
   sidebarWidth?: number;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {

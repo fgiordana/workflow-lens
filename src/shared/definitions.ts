@@ -30,53 +30,81 @@ export const DEF_COLORS: Record<string, { theme: string; css: string }> = {
   cyan: { theme: 'terminal.ansiCyan', css: 'var(--vscode-terminal-ansiCyan)' },
 };
 
-/** The reference to a definition (what the webview sends and keeps as its selection). */
-export const defRef = (d: AgentDefinition): DefRef => ({ id: d.id, source: d.source, name: d.name });
+// ---------------------------------------------------------------- references (definitions and skills)
+
+/** What the reference helpers need: an opaque id, a source and a name (and, for display lookups, shadowing). */
+export interface Referable<S extends string = string> {
+  id: string;
+  source: S;
+  name: string;
+  shadowedBy?: S;
+}
+
+/** A validated reference from a command argument or the webview (see parseRef). */
+export type Lookup<S extends string> = { id: string } | { source: S; name: string };
+
+/** The reference to an item (what the webview sends and keeps as its selection). */
+export const refTo = <S extends string>(d: Referable<S>): { id: string; source: S; name: string } => ({ id: d.id, source: d.source, name: d.name });
 
 /** True when `ref` points at `d`: by id when both have one, else by source and name (a reference saved before ids). */
-export const sameDef = (d: AgentDefinition, ref?: Partial<DefRef> | null): boolean =>
+export const sameRefTo = <S extends string>(d: Referable<S>, ref?: Partial<Referable<S>> | null): boolean =>
   !!ref && (ref.id && d.id ? d.id === ref.id : d.source === ref.source && d.name === ref.name);
 
-/** A validated definition reference from a command argument or the webview (see parseDefRef). */
-export type DefLookup = { id: string } | { source: DefSource; name: string };
-
 /**
- * Validates an untrusted (webview / command argument) definition reference. An `id` is
- * authoritative: when one is present it must be well-formed, and the name is not used.
- * Without one, a source and a name (free-form frontmatter text, bounded) are accepted.
+ * Validates an untrusted (webview / command argument) reference. An `id` is authoritative: when
+ * one is present it must match `idRe`, and the name is not used. Without one, a source and a name
+ * (free-form frontmatter text, bounded, no control characters) are accepted.
  */
-export function parseDefRef(x: unknown): DefLookup | undefined {
+export function parseRef<S extends string>(x: unknown, idRe: RegExp, isSource: (s: unknown) => s is S): Lookup<S> | undefined {
   if (!x || typeof x !== 'object') return undefined;
   const o = x as Record<string, unknown>;
-  if (o.id !== undefined) return typeof o.id === 'string' && DEF_ID_RE.test(o.id) ? { id: o.id } : undefined;
-  return isDefSource(o.source) && typeof o.name === 'string' && o.name.length > 0 && o.name.length <= 300 && !/[\u0000-\u001f\u007f]/.test(o.name)
+  if (o.id !== undefined) return typeof o.id === 'string' && idRe.test(o.id) ? { id: o.id } : undefined;
+  return isSource(o.source) && typeof o.name === 'string' && o.name.length > 0 && o.name.length <= 300 && !/[\u0000-\u001f\u007f]/.test(o.name)
     ? { source: o.source, name: o.name }
     : undefined;
 }
 
 /**
  * Strict lookup for actions (open, delete): by id, or without one by source and name when
- * exactly one definition matches. Undefined when the reference is missing or ambiguous.
+ * exactly one item matches. Undefined when the reference is missing or ambiguous.
  */
-export function resolveDef(defs: AgentDefinition[], ref: DefLookup): AgentDefinition | undefined {
-  const m = 'id' in ref ? defs.filter((d) => d.id === ref.id) : defs.filter((d) => d.source === ref.source && d.name === ref.name);
+export function resolveRef<S extends string, T extends Referable<S>>(items: T[], ref: Lookup<S>): T | undefined {
+  const m = 'id' in ref ? items.filter((d) => d.id === ref.id) : items.filter((d) => d.source === ref.source && d.name === ref.name);
   return m.length === 1 ? m[0] : undefined;
 }
+
+/**
+ * Resolves a reference for display (the webview's selection): by id when it has one; a
+ * reference without an id (saved before ids) falls back to the effective item of that source
+ * and name. The host resolves actions strictly instead (resolveRef).
+ */
+export function findRef<S extends string, T extends Referable<S>>(items: T[], ref: Partial<Referable<S>> | null | undefined): T | undefined {
+  if (!ref) return undefined;
+  if (ref.id) return items.find((d) => d.id === ref.id);
+  const same = items.filter((d) => d.source === ref.source && d.name === ref.name);
+  return same.find((d) => !d.shadowedBy) ?? same[0];
+}
+
+/** The reference to a definition (what the webview sends and keeps as its selection). */
+export const defRef = (d: AgentDefinition): DefRef => refTo(d);
+
+/** True when `ref` points at `d`: by id when both have one, else by source and name (a reference saved before ids). */
+export const sameDef = (d: AgentDefinition, ref?: Partial<DefRef> | null): boolean => sameRefTo(d, ref);
+
+/** A validated definition reference from a command argument or the webview (see parseDefRef). */
+export type DefLookup = Lookup<DefSource>;
+
+/** Validates an untrusted definition reference (see parseRef). */
+export const parseDefRef = (x: unknown): DefLookup | undefined => parseRef(x, DEF_ID_RE, isDefSource);
+
+/** Strict lookup for actions (see resolveRef). */
+export const resolveDef = (defs: AgentDefinition[], ref: DefLookup): AgentDefinition | undefined => resolveRef(defs, ref);
 
 /** The definition Claude Code uses for `name` (the one no other definition shadows). */
 export const effectiveDef = (defs: AgentDefinition[], name: string) => defs.find((d) => d.name === name && !d.shadowedBy);
 
-/**
- * Resolves a reference for display (the webview's selection): by id when it has one; a
- * reference without an id (saved before ids) falls back to the effective definition of that
- * source and name. The host resolves actions strictly instead (DefinitionsModel.find).
- */
-export function findDef(defs: AgentDefinition[], ref: Partial<DefRef> | null | undefined): AgentDefinition | undefined {
-  if (!ref) return undefined;
-  if (ref.id) return defs.find((d) => d.id === ref.id);
-  const same = defs.filter((d) => d.source === ref.source && d.name === ref.name);
-  return same.find((d) => !d.shadowedBy) ?? same[0];
-}
+/** Resolves a reference for display (see findRef). */
+export const findDef = (defs: AgentDefinition[], ref: Partial<DefRef> | null | undefined): AgentDefinition | undefined => findRef(defs, ref);
 
 /** Session agents of one type, flattened (top-level agents, their children, and agents nested under workflow agents). */
 export function agentsOfType(agents: StandaloneAgentView[], runs: RunView[], type?: string): StandaloneAgentView[] {

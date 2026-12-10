@@ -1,7 +1,7 @@
 {
   "name": "workflow-lens",
   "displayName": "Workflow Lens",
-  "description": "Monitor, inspect and manage Claude Code workflows, background tasks, agents and subagent definitions: live agent timeline, transcripts, tokens, estimated cost, files, one-click stop/resume/restart, and creating or deleting subagents.",
+  "description": "Monitor, inspect and manage Claude Code workflows, background tasks, agents, subagent definitions and skills: live agent timeline, transcripts, tokens, estimated cost, files, skill usage, one-click stop/resume/restart, and creating or deleting subagents and skills.",
   "version": "0.1.0",
   "publisher": "local",
   "license": "UNLICENSED",
@@ -48,6 +48,11 @@
           "id": "workflowLens.definitions",
           "name": "Subagents",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "workflowLens.skills",
+          "name": "Skills",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -67,6 +72,10 @@
       {
         "view": "workflowLens.definitions",
         "contents": "Subagents are the agent types Claude can delegate to.\n[New Subagent](command:workflowLens.newAgentDefinition)\n[Open Dashboard](command:workflowLens.openDashboard)"
+      },
+      {
+        "view": "workflowLens.skills",
+        "contents": "Skills are folders with a SKILL.md that Claude loads when a task calls for them (or when you type /name).\n[New Skill](command:workflowLens.newSkill)\n[Open Dashboard](command:workflowLens.openDashboard)"
       }
     ],
     "commands": [
@@ -178,6 +187,42 @@
         "icon": "$(eye)"
       },
       {
+        "command": "workflowLens.newSkill",
+        "title": "New Skill…",
+        "category": "Workflow Lens",
+        "icon": "$(add)"
+      },
+      {
+        "command": "workflowLens.refreshSkills",
+        "title": "Refresh Skills",
+        "category": "Workflow Lens",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "workflowLens.openSkill",
+        "title": "Open Skill (SKILL.md)",
+        "category": "Workflow Lens",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "workflowLens.revealSkill",
+        "title": "Reveal Skill Folder",
+        "category": "Workflow Lens",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "workflowLens.deleteSkill",
+        "title": "Delete Skill…",
+        "category": "Workflow Lens",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "workflowLens.showSkill",
+        "title": "Show Skill in Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(eye)"
+      },
+      {
         "command": "workflowLens.installBridge",
         "title": "Install Hook Bridge…",
         "category": "Workflow Lens",
@@ -244,6 +289,21 @@
         {
           "command": "workflowLens.openDashboard",
           "when": "view == workflowLens.definitions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "workflowLens.newSkill",
+          "when": "view == workflowLens.skills",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.refreshSkills",
+          "when": "view == workflowLens.skills",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.openDashboard",
+          "when": "view == workflowLens.skills",
           "group": "navigation@3"
         }
       ],
@@ -382,6 +442,46 @@
           "command": "workflowLens.deleteAgentDefinition",
           "when": "view == workflowLens.definitions && viewItem == def:editable",
           "group": "2_manage@1"
+        },
+        {
+          "command": "workflowLens.openSkill",
+          "when": "view == workflowLens.skills && viewItem =~ /^skill:(editable|readonly)/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.deleteSkill",
+          "when": "view == workflowLens.skills && viewItem == skill:editable",
+          "group": "inline@2"
+        },
+        {
+          "command": "workflowLens.showSkill",
+          "when": "view == workflowLens.skills && viewItem == skill:listed",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.newSkill",
+          "when": "view == workflowLens.skills && viewItem =~ /^skills-group:(project|user)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.showSkill",
+          "when": "view == workflowLens.skills && viewItem =~ /^skill:/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openSkill",
+          "when": "view == workflowLens.skills && viewItem =~ /^skill:(editable|readonly)/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.revealSkill",
+          "when": "view == workflowLens.skills && viewItem =~ /^skill:(editable|readonly)/",
+          "group": "1_open@3"
+        },
+        {
+          "command": "workflowLens.deleteSkill",
+          "when": "view == workflowLens.skills && viewItem == skill:editable",
+          "group": "2_manage@1"
         }
       ],
       "commandPalette": [
@@ -424,6 +524,10 @@
         {
           "command": "workflowLens.showDefinition",
           "when": "false"
+        },
+        {
+          "command": "workflowLens.showSkill",
+          "when": "false"
         }
       ]
     },
@@ -434,7 +538,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Override the Claude Code projects directory (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). Its parent folder is used as the Claude config folder: user subagents (<parent>/agents), open sessions and plugin settings. User (or remote) settings only: a workspace cannot change it."
+          "description": "Override the Claude Code projects directory (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). Its parent folder is used as the Claude config folder: user subagents (<parent>/agents), user skills (<parent>/skills), open sessions and plugin settings. User (or remote) settings only: a workspace cannot change it."
         },
         "workflowLens.showAllProjects": {
           "type": "boolean",

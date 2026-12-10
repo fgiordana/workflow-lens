@@ -49,6 +49,7 @@ import type {
   RunStatus,
   RunView,
   SessionView,
+  SkillUse,
   StandaloneAgentView,
   TaskStatus,
 } from '../shared/protocol';
@@ -57,6 +58,7 @@ import { DEFAULT_PRICES, emptyCost, sumCosts, type PriceTable } from '../shared/
 import { AgentAccumulator, type PendingTool } from './agent';
 import { clipText, clipValue } from './clip';
 import type { AgentListing } from './definitions';
+import { skillUseViews, type SkillListing } from './skills';
 import { TrackedTail, UNUSED_LINE_PREFIXES, type ReadBudget } from './jsonl';
 import { liveSessions, type LiveSession } from './live';
 import { parseScriptMeta, type ScriptMeta } from './scriptmeta';
@@ -974,8 +976,10 @@ export class WorkflowStore extends EventEmitter {
     let toolCalls = 0;
     const costs: CostEstimate[] = [];
     const attempts: AgentAttempt[] = [];
+    const skills: SkillUse[] = [];
     for (const at of c.attempts) {
       const x = at.agentId ? rec.agents.get(at.agentId)?.acc : undefined;
+      skills.push(...(skillUseViews(x?.skills, x?.model, this.prices) ?? []));
       tokens = addTokens(tokens, x?.tokens ?? emptyTokens());
       toolCalls += x?.toolCalls ?? 0;
       const cost = x?.costEstimate ?? emptyCost();
@@ -1008,6 +1012,7 @@ export class WorkflowStore extends EventEmitter {
       cached: status === 'cached',
     };
     if (attempts.length > 1) summary.attempts = attempts;
+    if (skills.length) summary.skills = skills;
     return { summary, superseded };
   }
 
@@ -1128,6 +1133,8 @@ export class WorkflowStore extends EventEmitter {
       parentAgentId: parent,
       spawnDepth: typeof meta.spawnDepth === 'number' && meta.spawnDepth > 0 ? Math.floor(meta.spawnDepth) : parent ? 2 : 1,
     };
+    const skills = skillUseViews(acc.skills, model ?? s.model, this.prices);
+    if (skills) view.skills = skills;
     return { view, own };
   }
 
@@ -1246,6 +1253,7 @@ export class WorkflowStore extends EventEmitter {
         agentCount: agents.length,
         taskCount: mine.length,
         loading: s.loading || undefined,
+        skills: skillUseViews(s.skills, s.model, this.prices),
       });
     }
     const recent = (a: { status: string; lastActivity?: number; startedAt?: number }, b: typeof a) =>
@@ -1412,6 +1420,20 @@ export class WorkflowStore extends EventEmitter {
       if (!best || at(s) > at(best)) best = s;
     }
     return best?.listing ? { sessionId: best.sessionId, listing: best.listing } : undefined;
+  }
+
+  /**
+   * The skills Claude Code offered in the most recent tracked session that recorded a listing
+   * (of `project` when given, a project slug). Undefined when there is none.
+   */
+  skillListing(project?: string): { sessionId: string; listing: SkillListing } | undefined {
+    let best: SessionRecord | undefined;
+    const at = (s: SessionRecord) => s.skillListing?.at ?? s.lastAt ?? s.fileMtime;
+    for (const s of this.sessions.values()) {
+      if (!s.skillListing || (project !== undefined && s.project !== project)) continue;
+      if (!best || at(s) > at(best)) best = s;
+    }
+    return best?.skillListing ? { sessionId: best.sessionId, listing: best.skillListing } : undefined;
   }
 
   /** Transcript file of a resolved agent reference. */
