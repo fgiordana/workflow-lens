@@ -479,6 +479,31 @@ test('health: off, installed, and outdated when the extension or the installed c
   assert.match(h2.reason!, /reads request protocol 2, this extension sends 3, so actions open the Claude chat until it is updated/);
 });
 
+test('health: a stray copy that reads an older protocol is a warning while another entry reads this one', () => {
+  const env = setup();
+  install(env, env.user);
+  // an old checkout's hook in the project's own settings: it ignores every protocol 3 request
+  const old = path.join(env.base, 'old', 'bridge');
+  fs.mkdirSync(old, { recursive: true });
+  for (const f of fs.readdirSync(env.dir)) if (fs.statSync(path.join(env.dir, f)).isFile()) fs.copyFileSync(path.join(env.dir, f), path.join(old, f));
+  const oldHook = '// hook.mjs of version 0.9.0\n';
+  fs.writeFileSync(path.join(old, 'hook.mjs'), oldHook);
+  const m = path.join(old, MANIFEST);
+  const manifest = JSON.parse(read(m));
+  manifest.files['hook.mjs'] = crypto.createHash('sha256').update(oldHook).digest('hex');
+  fs.writeFileSync(m, JSON.stringify({ ...manifest, version: '0.9.0', protocol: 2 }));
+  write(env.localFile, JSON.stringify({ hooks: { FileChanged: [groupEntry('FileChanged', old)] } }));
+  let h = folderHealth(env.ctx, env.root);
+  assert.deepEqual([h.state, h.sendable], ['installed', true], h.reason);
+  assert.match(h.warning!, /FileChanged hook in .*settings\.local\.json: version 0\.9\.0 .*; it reads request protocol 2 and ignores this extension's requests \(another Workflow Lens entry reads protocol 3/);
+  assert.equal(bridgeHealth(env.ctx, [env.root]).installed, true);
+  // without the current entry it is the only one: outdated, and actions go to the chat
+  fs.rmSync(env.userFile);
+  h = folderHealth(env.ctx, env.root);
+  assert.deepEqual([h.state, h.sendable], ['outdated', false]);
+  assert.match(h.reason!, /reads request protocol 2, this extension sends 3, so actions open the Claude chat/);
+});
+
 test('health: an installation from before claude-layout.mjs is outdated, not broken; updating adds it', () => {
   const env = setup();
   install(env);

@@ -1,5 +1,5 @@
 // The Library (Workflows section): saved workflows of the workspace folders and of the user, and
-// the run scripts Claude Code keeps in the session folders, grouped by workflow name, with their
+// the run scripts Claude Code keeps in the session folders, grouped by file name, with their
 // runs and the args each run used. Scanned only while the Library is shown (and again when a
 // saved workflow changes or the runs change, at most every few seconds). Actions name scripts by
 // an opaque id that is resolved again here, in the latest scan, and checked on disk:
@@ -25,7 +25,7 @@ import { plainNotice } from '../shared/remote';
 import type { ControlClient } from './control';
 
 const RESCAN_MS = 5000;
-/** The args input box takes at most this much text (args files can be larger: Run again passes those). */
+/** The args input box takes at most this much text (the args must also fit an args file: normalizeArgs). */
 const MAX_INPUT_ARGS = 16 * 1024;
 
 const fileFolders = () => (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
@@ -43,7 +43,12 @@ export class LibraryModel implements vscode.Disposable {
   readonly onDidChange = this.emitter.event;
   private readonly metas = new MetaCache();
   private visible = false;
-  private current?: { view: LibraryView; scripts: Map<string, FoundScript & { name: string }> };
+  private current?: {
+    view: LibraryView;
+    scripts: Map<string, FoundScript & { name: string; metaName?: string }>;
+    /** Per workspace folder: the names its saved workflows go by (file names and meta names). */
+    projectNames: Map<string, Set<string>>;
+  };
   private lastScan = 0;
   private timer?: NodeJS.Timeout;
   private watchers: vscode.Disposable[] = [];
@@ -134,24 +139,38 @@ export class LibraryModel implements vscode.Disposable {
     const projects = new Set([...folders.map((f) => projectSlug(f)), ...runs.map((r) => r.project)]);
     for (const project of projects) add(listSessionScripts(path.join(this.projectsDir(), project), project));
     this.metas.retain(found.map((s) => s.path));
-    const names = new Map<string, FoundScript & { name: string }>();
+    // Whether Claude Code finds a workflow by its file name or its meta name, a project workflow
+    // that goes by a user workflow's name may run instead of it.
+    const projectNames = new Map<string, Set<string>>();
+    for (const root of folders) {
+      const dir = projectWorkflowsDir(root);
+      const set = new Set<string>();
+      for (const s of found) {
+        if (s.source !== 'project' || path.dirname(s.path) !== dir) continue;
+        set.add(s.stem);
+        const m = (this.metas.get(s).name ?? '').trim();
+        if (m) set.add(m);
+      }
+      projectNames.set(root, set);
+    }
+    const names = new Map<string, FoundScript & { name: string; metaName?: string }>();
     const groups = buildLibrary({
       scripts: found,
       runs,
       meta: (s) => this.metas.get(s),
       argsOf: (id) => this.store.getRunArgs(id),
       display: (p) => this.display(p, folders),
-      blocked: (s, name) => this.blocked(s, name, folders),
+      blocked: (s, metaName) => this.blocked(s, metaName, folders, projectNames),
     });
     const byPath = new Map(found.map((f) => [f.path, f] as const));
-    for (const g of groups) for (const s of g.scripts) names.set(s.id, { ...byPath.get(s.path)!, name: s.name });
+    for (const g of groups) for (const s of g.scripts) names.set(s.id, { ...byPath.get(s.path)!, name: s.name, ...(s.metaName ? { metaName: s.metaName } : {}) });
     const view: LibraryView = {
       groups,
       ...(truncated ? { truncated: true } : {}),
       folders: [...folders.map((f) => this.display(projectWorkflowsDir(f), folders)), tilde(userWorkflowsDir(configDir))],
     };
     const changed = JSON.stringify(view) !== JSON.stringify(this.current?.view);
-    this.current = { view, scripts: names };
+    this.current = { view, scripts: names, projectNames };
     if (changed) this.emitter.fire();
     return view;
   }
@@ -161,11 +180,16 @@ export class LibraryModel implements vscode.Disposable {
     return root ? (folders.length > 1 ? `${path.basename(root)}/` : '') + path.relative(root, p) : tilde(p);
   }
 
-  private blocked(s: FoundScript, name: string, folders: string[]): string | undefined {
+  /**
+   * User workflows run by name: their file name and meta name (when set) must be the same, and no
+   * project workflow may go by it (as a file, even a symlink, or as a meta name) in every folder.
+   */
+  private blocked(s: FoundScript, metaName: string | undefined, folders: string[], projectNames: Map<string, Set<string>>): string | undefined {
     if (!safePath(s.path)) return 'its path has characters that cannot be passed to Claude';
     if (s.source === 'user') {
-      if (safeName(name) !== name || s.stem !== name) return 'Claude Code runs user workflows by name: the file name and the meta name must be the same, and use only letters, digits, _ . -';
-      if (folders.length && folders.every((f) => pathPresent(path.join(projectWorkflowsDir(f), `${s.stem}.js`)))) return `the project has a workflow of the same name, which would run instead`;
+      if (safeName(s.stem) !== s.stem || (metaName !== undefined && metaName !== s.stem)) return 'Claude Code runs user workflows by name: the file name and the meta name must be the same, and use only letters, digits, _ . -';
+      const shadowed = (f: string) => pathPresent(path.join(projectWorkflowsDir(f), `${s.stem}.js`)) || !!projectNames.get(f)?.has(s.stem);
+      if (folders.length && folders.every(shadowed)) return `the project has a workflow of the same name, which would run instead`;
     }
     return undefined;
   }
@@ -182,7 +206,7 @@ export class LibraryModel implements vscode.Disposable {
    * (as the settings and workspace say now), named like one, and still a regular file there (not a
    * symlink, so its real path is in that folder). Undefined otherwise.
    */
-  resolve(id: string): (FoundScript & { name: string }) | undefined {
+  resolve(id: string): (FoundScript & { name: string; metaName?: string }) | undefined {
     const s = this.current?.scripts.get(id);
     if (!s) return undefined;
     const dir = this.expectedDir(s);
@@ -198,8 +222,9 @@ export class LibraryModel implements vscode.Disposable {
   }
 
   /** Why a resolved script cannot be run from here (the Library's own rules; the bridge checks again), or undefined. */
-  blockedReason(s: FoundScript & { name: string }): string | undefined {
-    return this.blocked(s, s.name, fileFolders().map((f) => f.uri.fsPath));
+  blockedReason(s: FoundScript & { name: string; metaName?: string }): string | undefined {
+    // metaName is only set when it differs from the file name (the only case the rule cares about).
+    return this.blocked(s, s.metaName, fileFolders().map((f) => f.uri.fsPath), this.current?.projectNames ?? new Map());
   }
 
   /** The newest known args of a group's runs (for the input box). */
@@ -239,8 +264,12 @@ export function restartArgs(store: WorkflowStore, run: RunView): { args?: string
   if (!a) return { note: 'Its args are not known (its launch is not in the tracked part of the session transcript), so it is launched without args.' };
   if (a.tooLarge) return { note: `Its args were larger than ${MAX_ARGS_BYTES / 1024} KB and cannot be passed again: it would be launched without args.`, tooLarge: true };
   if (a.json === undefined) return { note: 'It was launched without args.' };
-  if (Buffer.byteLength(a.json, 'utf8') > MAX_ARGS_BYTES) return { note: `Its args are larger than ${MAX_ARGS_BYTES / 1024} KB and cannot be passed again: it would be launched without args.`, tooLarge: true };
-  return { args: a.json, note: plainNotice(`It is launched with the args of its last launch: ${argsPreview(a.json, 300)!.text}`) };
+  try {
+    normalizeArgs(a.json);
+  } catch (e) {
+    return { note: plainNotice(`Its args cannot be passed again (${e instanceof Error ? e.message : String(e)}): it would be launched without args.`), tooLarge: true };
+  }
+  return { args: a.json, note: plainNotice(`It is launched with the args of its launch: ${argsPreview(a.json, 300)!.text}`) };
 }
 
 /** Asks for args JSON (empty: none). Undefined when cancelled; '' for no args. */
@@ -273,7 +302,9 @@ export function registerLibraryCommands(ctx: vscode.ExtensionContext, lib: Libra
   const runScript = async (s: FoundScript & { name: string }) => {
     const blocked = s.source === 'session' ? undefined : lib.blockedReason(s);
     if (blocked) return void vscode.window.showWarningMessage(plainNotice(`Workflow Lens: "${s.name}" cannot be run from here: ${blocked}.`));
-    const args = await askArgs(`Run "${s.name}" with args`, lib.latestArgs(s.name));
+    // A run's own args for its script; for a saved workflow, the newest known args of its runs.
+    const prefill = s.source === 'session' ? store.getRunArgs(s.runId!)?.json : lib.latestArgs(s.name);
+    const args = await askArgs(`Run "${s.name}" with args`, prefill);
     if (args === undefined) return;
     const shown = args ? plainNotice(argsPreview(args, 300)!.text) : 'no args';
     if (s.source === 'session') {
@@ -380,7 +411,7 @@ export function registerLibraryCommands(ctx: vscode.ExtensionContext, lib: Libra
         return;
       }
       const pick = await vscode.window.showQuickPick(
-        saved.map((x: LibraryScript) => ({ label: x.name, description: x.display, detail: x.blocked ? `Cannot be run from here: ${x.blocked}` : x.description, id: x.id })),
+        saved.map((x: LibraryScript) => ({ label: x.name, description: `${x.source === 'user' ? 'User' : 'Project'} · ${x.display}`, detail: x.blocked ? `Cannot be run from here: ${x.blocked}` : x.description, id: x.id })),
         { title: 'Run a saved workflow', placeHolder: 'Saved workflows of this workspace and your user workflows', matchOnDescription: true },
       );
       if (pick) await act('run', pick.id);

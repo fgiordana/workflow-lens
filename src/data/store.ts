@@ -1420,6 +1420,7 @@ export class WorkflowStore extends EventEmitter {
       images: a.acc.getImages(),
       // An Agent-tool agent's result is its final message.
       result: v.status === 'done' && a.acc.lastText ? a.acc.lastText : undefined,
+      ...(v.parentAgentId ? { parentAgentId: v.parentAgentId } : {}),
     };
   }
 

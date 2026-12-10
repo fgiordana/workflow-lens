@@ -1,5 +1,7 @@
-// The Workflows section's Library: workflow scripts grouped by workflow name, with their runs and
-// the args each run used. Pure types and helpers, shared by the host and the webview.
+// The Workflows section's Library: workflow scripts grouped by file name (a saved workflow's file
+// name, a run script's name before -<runId>), with their runs and the args each run used. The
+// `meta` name inside a script is only shown: it comes from the file, so it never decides which
+// group a script joins. Pure types and helpers, shared by the host and the webview.
 import type { RunStatus } from './protocol';
 
 /**
@@ -16,8 +18,10 @@ export interface LibraryScript {
   path: string;
   /** The path as shown: relative to the workspace folder, or with ~ for the home folder. */
   display: string;
-  /** The `meta` literal's name, else the file name without `.js` (or without `-<runId>.js`). */
+  /** The file name without `.js` (or without `-<runId>.js`): the group's name. */
   name: string;
+  /** The `meta` literal's name, when it differs from the file's (shown only). */
+  metaName?: string;
   description?: string;
   mtime?: number;
   size?: number;
@@ -47,7 +51,7 @@ export interface LibraryRun {
 }
 
 export interface LibraryGroup {
-  /** The workflow name the group is for. */
+  /** The file name the group is for (scripts' names; runs whose script is gone: the run's name). */
   name: string;
   description?: string;
   /** Saved workflows first, then session scripts, newest first. */
@@ -86,6 +90,16 @@ export function argsPreview(json: string | undefined, max = 160): { text: string
   if (json === undefined) return undefined;
   const one = json.replace(/\s+/g, ' ');
   return one.length > max ? { text: `${one.slice(0, max - 1)}…`, truncated: true } : { text: one, truncated: false };
+}
+
+/**
+ * The saved workflow a group's own Run button starts: your user workflow when the group has one
+ * (never a project script that shares its name, even when the user one is blocked), else the only
+ * saved workflow; undefined with none, or with several project ones (each row's Run is used then).
+ */
+export function groupRunTarget(g: Pick<LibraryGroup, 'scripts'>): LibraryScript | undefined {
+  const saved = g.scripts.filter((s) => s.source !== 'session');
+  return saved.find((s) => s.source === 'user') ?? (saved.length === 1 ? saved[0] : undefined);
 }
 
 /** The group of a workflow name (exact name), or undefined. */

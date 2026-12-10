@@ -297,6 +297,8 @@ export interface AgentDetail extends AgentSummary {
   files: FileTouch[];
   images: ImageRef[];
   result?: unknown;
+  /** Session agents only: the agent that started it (unset: the session's main thread did). */
+  parentAgentId?: string;
 }
 
 export interface ControlRequestState {

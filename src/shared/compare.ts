@@ -86,14 +86,17 @@ function agentFigures(a: AgentSummary, now: number): AgentFigures {
   return { key: a.key, status: a.status, durationMs: span(a.startedAt, end), usd: a.cost.usd, tokens: totalTokens(a.tokens), toolCalls: a.toolCalls, model: a.model, cached: a.cached };
 }
 
-/** Agents keyed by label and occurrence ("x", "x #2", …), in the run's order. */
-function byLabel(r: RunView): Array<{ label: string; agent: AgentSummary }> {
+/**
+ * Agents keyed by label and occurrence, in the run's order: `key` is (label, n), so an agent really
+ * labelled "x #2" never meets the second "x"; `label` is how the row is shown ("x", "x #2", …).
+ */
+function byLabel(r: RunView): Array<{ key: string; label: string; agent: AgentSummary }> {
   const seen = new Map<string, number>();
   return r.agents.map((agent) => {
     const base = agent.label || agent.key;
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    return { label: n === 1 ? base : `${base} #${n}`, agent };
+    return { key: JSON.stringify([base, n]), label: n === 1 ? base : `${base} #${n}`, agent };
   });
 }
 
@@ -127,11 +130,11 @@ export function compareRuns(a: RunView, b: RunView, now: number): RunComparison 
   const la = byLabel(a);
   const lb = byLabel(b);
   const rows = new Map<string, AgentRow>();
-  for (const { label, agent } of la) rows.set(label, { label, phase: agent.phase, a: agentFigures(agent, now) });
-  for (const { label, agent } of lb) {
-    const row = rows.get(label);
+  for (const { key, label, agent } of la) rows.set(key, { label, phase: agent.phase, a: agentFigures(agent, now) });
+  for (const { key, label, agent } of lb) {
+    const row = rows.get(key);
     if (row) row.b = agentFigures(agent, now);
-    else rows.set(label, { label, phase: agent.phase, b: agentFigures(agent, now) });
+    else rows.set(key, { label, phase: agent.phase, b: agentFigures(agent, now) });
   }
   const order = phaseOrder(a, b);
   const agents = [...rows.values()].sort((x, y) => order.indexOf(x.phase) - order.indexOf(y.phase));
