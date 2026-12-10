@@ -12,7 +12,7 @@ import { DEFAULT_HEALTH_DAYS, HEALTH_DOCS, parseHealthAction, parseHealthViewReq
 import { projectSlug } from '../../bridge/claude-layout.mjs';
 import { readHookConfig, type HookConfig } from '../data/hookConfig';
 import { HealthScanner } from '../data/healthScan';
-import { buildHealthView } from '../data/healthView';
+import { buildHealthView, folderForProblem } from '../data/healthView';
 import { claudeJsonPath, managedMcpFiles, readMcpConfig, readNeedsAuthCache, type ServerEntry } from '../data/mcpConfig';
 import { exampleId, fixFor, type Aggregated } from '../data/problems';
 import { inside } from '../data/definitions';
@@ -284,8 +284,8 @@ export class HealthModel implements vscode.Disposable {
   /** The transcript and line of an occurrence or hook run the view showed. */
   private findExample(id: string): { file: string; line: number } | undefined {
     for (const t of this.scanner.transcripts()) {
-      for (const e of t.problems) if (exampleId(e.file, e.line) === id) return e;
-      for (const r of t.hookRuns) if (exampleId(r.file, r.line) === id) return r;
+      for (const e of t.problems) if ((e.id ?? exampleId(e.file, e.line)) === id) return e;
+      for (const r of t.hookRuns) if ((r.id ?? exampleId(r.file, r.line)) === id) return r;
     }
     return undefined;
   }
@@ -345,25 +345,28 @@ export class HealthModel implements vscode.Disposable {
     await this.openFile(loc.file, undefined, false);
   }
 
-  /** The workspace folder a problem's project belongs to (none: it happened in another project). */
-  private folderFor(project: string | undefined): string | undefined {
-    return this.deps.folders().find((f) => projectSlug(f) === project);
-  }
-
   private async allowRule(groupId: string) {
     const agg = this.agg;
     const events = agg?.members.get(groupId);
     const group: ProblemGroup | undefined = agg?.groups.find((g) => g.id === groupId);
     if (!events?.length) return this.gone('That problem is no longer in the list');
-    // The rules are derived again from the occurrence itself: never from the webview.
+    // The rules are derived again from the occurrence itself, never from the webview, and only
+    // rules on the one-click allowlist are written (permissionEdit checks that again).
     const f = fixFor(events[0]);
     if (f.fix?.kind !== 'allowRule') {
-      void vscode.window.showWarningMessage(`Workflow Lens: no allow rule is suggested for this problem${f.noFix ? `: ${plainText(f.noFix)}` : ''}.`);
+      const why = f.fix?.kind === 'copyRule' ? ': it is not on the list of read-only rules added with one click; copy it from the dashboard if you want it' : f.noFix ? `: ${plainText(f.noFix)}` : '';
+      void vscode.window.showWarningMessage(`Workflow Lens: no allow rule is added for this problem${why}.`);
       return;
     }
     const rules = f.fix.rules;
     const configDir = this.deps.configDir();
-    const folder = this.folderFor(events[0].project);
+    // The workspace folder it happened in, by the working folder the session recorded (project folder names are lossy).
+    const project = events[0].project;
+    const folder = folderForProblem(
+      this.deps.folders(),
+      project,
+      events.filter((e) => e.project === project).map((e) => e.cwd),
+    );
     const locs = settingsLocations(configDir, folder);
     const order: SettingsLocation['scope'][] = ['local', 'project', 'user'];
     const detail: Record<SettingsLocation['scope'], string> = {

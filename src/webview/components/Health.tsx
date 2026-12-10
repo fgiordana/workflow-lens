@@ -496,6 +496,8 @@ function fixLabel(f?: FixSuggestion): string {
   switch (f.kind) {
     case 'allowRule':
       return `Allow ${f.rules.join(', ')}`;
+    case 'copyRule':
+      return `Rule to review: ${f.rules.join(', ')}`;
     case 'sandboxNetwork':
       return `Sandbox: allow ${f.host}`;
     case 'sandboxFs':
@@ -612,6 +614,24 @@ function FixBox({ g, view, onTab }: { g: ProblemGroup; view: HealthView; onTab: 
           {docs('permissions', 'Permission rules')}
         </div>
         <p class="muted health-note">You pick the settings file (project local by default) and confirm the exact change; the file is backed up first.</p>
+      </>
+    );
+  } else if (f.kind === 'copyRule') {
+    const text = f.rules.join('\n');
+    content = (
+      <>
+        <p>
+          <Icon name="warning" class="tone-warn" /> {f.warning}.
+        </p>
+        <pre class="cmd">{text}</pre>
+        <div class="actions">
+          <button class="btn" onClick={() => post({ type: 'copy', text })}>
+            <Icon name="copy" /> Copy {f.rules.length === 1 ? 'rule' : 'rules'}
+          </button>
+          {settings}
+          {docs('permissions', 'Permission rules')}
+        </div>
+        <p class="muted health-note">Allow rules go in the "allow" list under "permissions" in a settings file.</p>
       </>
     );
   } else if (f.kind === 'sandboxNetwork') {

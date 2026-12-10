@@ -124,7 +124,7 @@ function hookView(h: Record<string, Json>, c: { source: HookSource; file: string
     matcher: c.matcher || undefined,
     type,
     command: typeof h.command === 'string' ? redactText(h.command.slice(0, 4000)) : undefined,
-    args: Array.isArray(h.args) ? redactArgs(h.args) : undefined,
+    args: Array.isArray(h.args) ? redactArgs(h.args, typeof h.command === 'string' ? h.command : undefined) : undefined,
     url: typeof h.url === 'string' ? redactUrl(h.url) : undefined,
     headerNames: headers?.length ? headers : undefined,
     prompt: typeof h.prompt === 'string' ? redactText(h.prompt.slice(0, 600)) : undefined,
@@ -340,7 +340,7 @@ function addRun(s: HookRunStats & { durations: number[] }, r: HookRunEvent) {
   if (r.status !== 'ok') s.failures++;
   if (r.at !== undefined && (s.lastAt === undefined || r.at > s.lastAt)) s.lastAt = r.at;
   if (r.durationMs !== undefined) s.durations.push(r.durationMs);
-  const run: HookRun = { at: r.at, status: r.status, exitCode: r.exitCode, durationMs: r.durationMs, output: r.output, hookName: r.hookName, sessionId: r.sessionId, project: r.project, exampleId: exampleId(r.file, r.line) };
+  const run: HookRun = { at: r.at, status: r.status, exitCode: r.exitCode, durationMs: r.durationMs, output: r.output, hookName: r.hookName, sessionId: r.sessionId, project: r.project, exampleId: r.id ?? exampleId(r.file, r.line) };
   s.recent.push(run);
   if (s.recent.length > MAX_RECENT * 4) {
     s.recent.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
@@ -364,7 +364,8 @@ function finish(s: HookRunStats & { durations: number[] }): HookRunStats {
 /** Attaches run statistics to the configured hooks; runs that match none are grouped by event and command. */
 export function attachRuns(config: HookConfig, runs: Iterable<HookRunEvent>, since: number): { hooks: ConfiguredHook[]; unmatched: UnmatchedHookRuns[]; members: Map<string, HookRunEvent[]> } {
   const byHook = new Map<string, HookRunStats & { durations: number[] }>();
-  const other = new Map<string, { event: string; command: string; stats: HookRunStats & { durations: number[] } }>();
+  // Keyed by event and command; the id the view gets is hashed once per group.
+  const other = new Map<string, { key: string; event: string; command: string; stats: HookRunStats & { durations: number[] } }>();
   const members = new Map<string, HookRunEvent[]>();
   const cache = new Map<string, string | undefined>();
   for (const r of runs) {
@@ -381,20 +382,19 @@ export function attachRuns(config: HookConfig, runs: Iterable<HookRunEvent>, sin
       addRun(s, r);
       continue;
     }
-    const key = `u${shortHash(ck)}`;
-    let o = other.get(key);
-    if (!o) other.set(key, (o = { event: r.event, command: r.command ? redactText(r.command.slice(0, 2000)) : '', stats: emptyStats() }));
+    let o = other.get(ck);
+    if (!o) other.set(ck, (o = { key: `u${shortHash(ck)}`, event: r.event, command: r.command ? redactText(r.command.slice(0, 2000)) : '', stats: emptyStats() }));
     addRun(o.stats, r);
-    const m = members.get(key) ?? [];
+    const m = members.get(o.key) ?? [];
     if (m.length < 50) m.push(r);
-    members.set(key, m);
+    members.set(o.key, m);
   }
   const hooks = config.view.hooks.map((h) => {
     const s = byHook.get(h.id);
     return s ? { ...h, runs: finish(s) } : h;
   });
-  const unmatched = [...other.entries()]
-    .map(([key, o]) => ({ key, event: o.event, command: o.command, stats: finish(o.stats) }))
+  const unmatched = [...other.values()]
+    .map((o) => ({ key: o.key, event: o.event, command: o.command, stats: finish(o.stats) }))
     .sort((a, b) => (b.stats.lastAt ?? 0) - (a.stats.lastAt ?? 0))
     .slice(0, MAX_UNMATCHED);
   return { hooks, unmatched, members };

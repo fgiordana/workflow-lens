@@ -1,14 +1,14 @@
 // Adds allow rules to a Claude Code settings file (vscode-free; unit-tested in test/health.test.ts).
 //
-// The rules come from src/data/problems.ts (suggestRules) and are checked again here (isNarrowRule):
-// nothing broader than a command prefix, an exact MCP tool, a WebFetch domain or WebSearch is ever
-// written. The file is edited in place like the hook bridge installer does it (see jsonEdit.ts and
+// The rules come from src/data/problems.ts (suggestRules) and are checked again here against the
+// one-click allowlist on its own (isAllowlistedRule): only allowlisted read-only Bash prefixes,
+// read-only MCP tools, a WebFetch domain or WebSearch are ever written. The file is edited in place like the hook bridge installer does it (see jsonEdit.ts and
 // bridgeInstall.ts): strict JSON only, only the bytes of the `permissions.allow` list change, a
 // backup goes to <configDir>/workflow-lens/backups/, the write goes through a temp file and a
 // rename, and a project's settings file must resolve to a file inside that project.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isNarrowRule } from '../data/problems';
+import { isAllowlistedRule } from '../data/problems';
 import { SettingsError, readSettingsFile, settingsTarget, tilde, writeAtomic, writeBackup, type SettingsLocation } from './bridgeInstall';
 import { JsonError, addProperty, appendItem, detectFormat, getProp, parseJson, type JArray, type JObject } from './jsonEdit';
 
@@ -37,7 +37,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  */
 export function addAllowRules(raw: string | null, rules: readonly string[]): RuleEdit {
   if (!rules.length) throw new SettingsError('there is no rule to add');
-  for (const r of rules) if (!isNarrowRule(r)) throw new SettingsError(`the rule ${JSON.stringify(r)} is broader than the extension writes`);
+  for (const r of rules) if (!isAllowlistedRule(r)) throw new SettingsError(`the rule ${JSON.stringify(r)} is not on the list of read-only rules the extension writes`);
   const wanted = [...new Set(rules)];
   if (raw === null || raw.replace(BOM, '').trim() === '') {
     return { text: `${JSON.stringify({ permissions: { allow: wanted } }, null, 2)}\n`, added: wanted, present: [], conflicts: [], allowAfter: wanted };
@@ -90,6 +90,15 @@ export function addAllowRules(raw: string | null, rules: readonly string[]): Rul
   const expect = { ...before, permissions: { ...(isObj(before.permissions) ? before.permissions : {}), allow: [...oldAllow, ...added] } };
   if (JSON.stringify(sortKeys(after)) !== JSON.stringify(sortKeys(expect))) throw new Error('internal error: the edit would change other settings');
   return { text: (p.bom ? BOM : '') + text, added, present, conflicts, allowAfter: [...lists.allow, ...added] };
+}
+
+/** The resolved folder of a file path ('' when it cannot be resolved). */
+function realDir(file: string): string {
+  try {
+    return fs.realpathSync(path.dirname(file));
+  } catch {
+    return '';
+  }
 }
 
 function sortKeys(v: unknown): unknown {
@@ -174,9 +183,17 @@ export function applyRuleEdit(plan: PlannedRuleEdit, configDir: string): { backu
     const again = settingsTarget(plan.loc, readSettingsFile(plan.loc.file));
     if (again.problem) throw new SettingsError(`${tilde(plan.loc.file)} ${again.problem}`);
   }
+  // Where the file is written: resolved now that its folder exists.
+  const dir = realDir(f.real);
+  if (!dir) throw new SettingsError(`${tilde(plan.loc.file)} is in a folder that cannot be resolved`);
   writeAtomic(f.real, plan.edit.text, mode, () => {
+    // Right before the rename: the content, and where the path resolves (a folder swapped for a
+    // link since the checks above would point the rename elsewhere).
     const now = readSettingsFile(plan.loc.file);
     if (now.exists !== f.exists || now.raw !== f.raw) throw new SettingsError(`${tilde(plan.loc.file)} changed while it was being written; nothing was written`);
+    const last = settingsTarget(plan.loc, now);
+    if (last.problem) throw new SettingsError(`${tilde(plan.loc.file)} ${last.problem}; nothing was written`);
+    if (realDir(now.real) !== dir) throw new SettingsError(`${tilde(plan.loc.file)} now resolves elsewhere; nothing was written`);
   });
   return { backup };
 }

@@ -45,8 +45,10 @@ export interface ProblemExample {
 
 /** What to do about a group. Never applied by itself: the user starts it and confirms it. */
 export type FixSuggestion =
-  /** Allow rules for a denied tool call (narrow: a command prefix, an MCP tool, a domain). */
+  /** Allow rules for a denied tool call that the extension adds with one click (on its read-only allowlist). */
   | { kind: 'allowRule'; rules: string[]; tool: string }
+  /** Allow rules shown to copy only (not on the allowlist), with a warning saying what they would allow. */
+  | { kind: 'copyRule'; rules: string[]; tool: string; warning: string }
   /** The sandbox blocked a network host: its settings and documentation. */
   | { kind: 'sandboxNetwork'; host: string }
   /** The sandbox (or the OS) refused a file or process operation. */
