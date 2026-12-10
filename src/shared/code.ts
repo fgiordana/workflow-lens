@@ -272,10 +272,15 @@ export interface CleanupList {
   sessions: StorageSession[];
   /** Live, recent or newer sessions left out, counted. */
   skipped: { live: number; recent: number };
+  /** Older sessions beyond the batch (MAX_CLEANUP_BATCH): listed again after these are cleaned up. */
+  more?: number;
   error?: string;
 }
 
 export const CLEANUP_DAYS = [30, 60, 90, 180] as const;
+
+/** At most this many sessions are listed and cleaned up at a time (the oldest first). */
+export const MAX_CLEANUP_BATCH = 1000;
 
 // ---------------------------------------------------------------- messages
 
@@ -360,7 +365,7 @@ export function parseCodeRequest(x: unknown): CodeRequest | undefined {
       const days = typeof o.days === 'number' && (CLEANUP_DAYS as readonly number[]).includes(o.days) ? o.days : undefined;
       if (!slug || days === undefined) return undefined;
       if (o.action === 'cleanupList') return { action: 'cleanupList', slug, days };
-      if (!Array.isArray(o.sessions) || o.sessions.length > 5000) return undefined;
+      if (!Array.isArray(o.sessions) || o.sessions.length > MAX_CLEANUP_BATCH) return undefined;
       const sessions = [...new Set(o.sessions.filter((s): s is string => typeof s === 'string' && SESSION_RE.test(s)))];
       if (sessions.length !== o.sessions.length) return undefined;
       return { action: 'cleanup', slug, days, sessions, archive: o.archive === true };
@@ -419,6 +424,20 @@ export function filterCodeSessions(
     });
     return prHit || s.commits.some((c) => c.sha.startsWith(q) || has(c.subject) || has(c.branch));
   });
+}
+
+/**
+ * Text for a (non-modal) notification, which renders [text](link) as a link: control and
+ * direction characters become spaces and square brackets are dropped, so a path, a branch, a lock
+ * reason or a command's error output cannot form a link or break the line.
+ */
+export function noteText(s: string, max = 1000): string {
+  return s
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]+/g, ' ')
+    .replace(/[[\]]/g, '')
+    .replace(/ {2,}/g, ' ')
+    .trim()
+    .slice(0, max);
 }
 
 /** Byte size with GB: 512 B, 3.4 KB, 12 MB, 2.1 GB. */

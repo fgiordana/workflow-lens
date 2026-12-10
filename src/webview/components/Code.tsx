@@ -21,7 +21,7 @@ import type {
   WorktreeView,
   WorktreesView,
 } from '../../shared/code';
-import { CLEANUP_DAYS, STALE_LABEL, checksText, filterCodeSessions, fmtSize, prStateLabel } from '../../shared/code';
+import { CLEANUP_DAYS, MAX_CLEANUP_BATCH, STALE_LABEL, checksText, filterCodeSessions, fmtSize, prStateLabel } from '../../shared/code';
 import { fmtAgo } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
@@ -1269,11 +1269,16 @@ function ProjectPanel({ p, v, list, now, onBack }: { p: StorageProject; v: Stora
           </label>
           {mine && (
             <span class="muted small">
-              {mine.sessions.length} found
+              {mine.sessions.length + (mine.more ?? 0)} found
               {mine.skipped.live ? ` · ${mine.skipped.live} live left out` : ''}
             </span>
           )}
         </div>
+        {mine?.more ? (
+          <p class="muted small">
+            The oldest {mine.sessions.length} are listed ({MAX_CLEANUP_BATCH} at a time); {mine.more} more are listed once these are cleaned up.
+          </p>
+        ) : null}
         {!mine ? (
           <p class="muted">
             <Icon name="loading~spin" /> Listing…
@@ -1321,7 +1326,7 @@ function ProjectPanel({ p, v, list, now, onBack }: { p: StorageProject; v: Stora
               </label>
               <button
                 class="btn danger"
-                disabled={!selected.length}
+                disabled={!selected.length || selected.length > MAX_CLEANUP_BATCH}
                 onClick={() => post({ type: 'code', action: 'cleanup', slug: p.slug, days, sessions: selected.map((s) => s.sessionId), archive })}
                 title="Moves the selected transcripts and their session folders to the trash, after confirmation"
               >

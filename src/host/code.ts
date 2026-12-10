@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ActorFiles, CleanupList, CodeActor, CodePrsView, CodeRequest, CodeTab, CodeUpdate, PrStatus, SessionCode, StorageView, WorktreeView, WorktreesView } from '../shared/code';
-import { CODE_ID_RE, PR_URL_RE, fmtSize, parseCodeRequest, staleReason } from '../shared/code';
+import { CODE_ID_RE, MAX_CLEANUP_BATCH, PR_URL_RE, fmtSize, noteText, parseCodeRequest, staleReason } from '../shared/code';
 import { CodeScanner, findCommit, mergePrs, sessionCommits, type TranscriptCode } from '../data/codeLinks';
 import { pathSize } from '../data/diskUsage';
 import { Limiter } from '../data/exec';
@@ -23,12 +23,16 @@ import {
   gitWorktreePrune,
   gitWorktreeRemove,
   listWorktrees,
+  removalVerdict,
   repoId,
   repoOf,
   repoWorktrees,
   shortBranch,
+  worktreeAdminDir,
   worktreeChanges,
   worktreeId,
+  worktreeSubmodules,
+  type PorcelainWorktree,
   type RepoInfo,
 } from '../data/gitOps';
 import { liveSessions } from '../data/live';
@@ -58,6 +62,12 @@ const MAX_TITLES = 400;
 const MAX_LISTED = 12;
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+/** Non-modal notifications render [text](link): every message goes through noteText. */
+const notify = {
+  info: (m: string) => void vscode.window.showInformationMessage(noteText(m)),
+  warn: (m: string) => void vscode.window.showWarningMessage(noteText(m)),
+  error: (m: string) => void vscode.window.showErrorMessage(noteText(m)),
+};
 const cfg = () => vscode.workspace.getConfiguration('workflowLens');
 const isDir = (p: string) => {
   try {
@@ -103,6 +113,8 @@ export class CodeController implements vscode.Disposable {
   private loading = false;
   private statuses = new Map<string, PrStatus>();
   private visiblePrs: string[] = [];
+  /** The pull request URLs found in the transcripts (the only ones looked up or opened). */
+  private knownPrs = new Set<string>();
   private gh = new Limiter(GH_CONCURRENCY);
   private ghQueued = new Set<string>();
   private ghBlocked = new Map<string, number>();
@@ -197,7 +209,18 @@ export class CodeController implements vscode.Disposable {
 
   onMessage(raw: unknown) {
     const m = parseCodeRequest(raw);
-    if (!m) return;
+    if (!m) {
+      const o = raw && typeof raw === 'object' ? (raw as { action?: unknown; sessions?: unknown }) : undefined;
+      if (o?.action === 'cleanup') {
+        const n = Array.isArray(o.sessions) ? o.sessions.length : 0;
+        notify.error(
+          n > MAX_CLEANUP_BATCH
+            ? `Workflow Lens: at most ${MAX_CLEANUP_BATCH} sessions can be cleaned up at a time (${n} were selected). Nothing was changed.`
+            : 'Workflow Lens: that clean-up request was not valid. Nothing was changed.',
+        );
+      }
+      return;
+    }
     void this.handle(m);
   }
 
@@ -220,7 +243,8 @@ export class CodeController implements vscode.Disposable {
         break;
       }
       case 'visiblePrs':
-        this.visiblePrs = m.urls;
+        // Only pull requests found in the transcripts are looked up.
+        this.visiblePrs = m.urls.filter((u) => this.knownPrs.has(u));
         this.pumpGh();
         break;
       case 'refresh':
@@ -242,11 +266,9 @@ export class CodeController implements vscode.Disposable {
           this.apply();
         }
         break;
-      case 'openPr': {
-        const known = this.scanner && mergePrs(this.scanner.sessions(), (t) => t.actor()).some((p) => p.url === m.url);
-        if (known && PR_URL_RE.test(m.url)) void vscode.env.openExternal(vscode.Uri.parse(m.url, true));
+      case 'openPr':
+        if (this.knownPrs.has(m.url) && PR_URL_RE.test(m.url)) void vscode.env.openExternal(vscode.Uri.parse(m.url, true));
         break;
-      }
       case 'openCommit':
         await this.openCommit(m.id);
         break;
@@ -381,7 +403,8 @@ export class CodeController implements vscode.Disposable {
     this.loading = r.more;
     if (r.changed || r.more || wasLoading !== r.more) {
       this.schedulePrs();
-      if (r.changed && this.worktrees && !r.more) {
+      // Who created each worktree: once the scan is through (the records may have come in earlier steps).
+      if ((r.changed || wasLoading) && this.worktrees && !r.more) {
         const key = [...(this.scanner?.worktreeEntries().keys() ?? [])].join('\0');
         if (key !== this.entriesKey) {
           this.entriesKey = key;
@@ -433,6 +456,7 @@ export class CodeController implements vscode.Disposable {
     }
     const found = sc.sessions();
     const prs = mergePrs(found, this.actorOf);
+    this.knownPrs = new Set(prs.map((p) => p.url));
     const snap = this.store.getSnapshot();
     const tracked = new Map(snap.sessions.map((s) => [s.sessionId, s]));
     const home = os.homedir();
@@ -537,7 +561,7 @@ export class CodeController implements vscode.Disposable {
     if (!CODE_ID_RE.test(id) || !this.scanner) return;
     const c = findCommit(this.scanner.sessions(), id);
     if (!c) {
-      void vscode.window.showWarningMessage('Workflow Lens: that commit is no longer in the scanned transcripts.');
+      notify.warn('Workflow Lens: that commit is no longer in the scanned transcripts.');
       return;
     }
     const uri = vscode.Uri.from({ scheme: COMMIT_SCHEME, path: `/${c.sha.slice(0, 12)}.diff`, query: `id=${id}` });
@@ -545,7 +569,7 @@ export class CodeController implements vscode.Disposable {
       const doc = await vscode.workspace.openTextDocument(uri);
       await vscode.window.showTextDocument(doc, { preview: true });
     } catch (e) {
-      void vscode.window.showErrorMessage(`Workflow Lens: could not show the commit: ${(e as Error).message}`);
+      notify.error(`Workflow Lens: could not show the commit: ${(e as Error).message}`);
     }
   }
 
@@ -557,14 +581,17 @@ export class CodeController implements vscode.Disposable {
     if (!c) return 'This commit is no longer in the scanned transcripts.';
     // The commit's folder (a cwd recorded in the transcript), then the workspace folders: a
     // removed worktree's commits are still in its repository.
-    const dirs = [...c.dirs, ...this.config.workspaceFolders()].filter((d, i, all) => path.isAbsolute(d) && all.indexOf(d) === i && isDir(d));
+    // The subject must match the transcript's, wherever it is looked up (a short hash can name
+    // another commit in another repository); without a subject, only the recorded folders.
+    const subject = c.subject.trim() || undefined;
+    const dirs = [...c.dirs, ...(subject ? this.config.workspaceFolders() : [])].filter((d, i, all) => path.isAbsolute(d) && all.indexOf(d) === i && isDir(d));
     let last = 'None of the folders it may belong to exists anymore.';
     for (const d of dirs) {
-      const r = await gitShow(d, c.sha);
+      const r = await gitShow(d, c.sha, { subject });
       if ('text' in r) return r.text;
       last = r.error;
     }
-    return `Could not show commit ${c.sha}: ${last}\n\nTried: ${dirs.join(', ') || '(no folder)'}`;
+    return `Commit ${c.sha}${subject ? ` (${subject})` : ''} was not found.\n\nLast error: ${last}\nTried: ${dirs.join(', ') || '(no folder)'}`;
   }
 
   // ---------------------------------------------------------------- worktrees
@@ -703,7 +730,7 @@ export class CodeController implements vscode.Disposable {
    * Re-resolves a worktree for an action from a fresh `git worktree list` of its repository: the
    * id must name a listed worktree (paths never come from the webview).
    */
-  private async resolveWorktree(id: string): Promise<{ w: WorktreeView; info: RepoInfo; listed: { branch?: string; head?: string; locked?: string | true } } | undefined> {
+  private async resolveWorktree(id: string): Promise<{ w: WorktreeView; info: RepoInfo; list: PorcelainWorktree[] } | undefined> {
     const known = this.findWorktree(id);
     const info = known ? this.wtRepos.get(known.repo) : undefined;
     if (!known || !info) return undefined;
@@ -712,12 +739,12 @@ export class CodeController implements vscode.Disposable {
     const i = list.findIndex((x) => worktreeId(known.repo, x.path) === id);
     if (i < 0) return undefined;
     const l = list[i];
-    return { w: { ...known, main: i === 0, path: l.path, branch: shortBranch(l.branch), head: l.head, locked: l.locked, prunable: l.prunable }, info, listed: { branch: l.branch, head: l.head, locked: l.locked } };
+    return { w: { ...known, main: i === 0, path: l.path, branch: shortBranch(l.branch), head: l.head, locked: l.locked, prunable: l.prunable }, info, list };
   }
 
   private async worktreeOp(op: 'open' | 'reveal' | 'size' | 'remove', id: string, deleteBranch: boolean) {
     const gone = () => {
-      void vscode.window.showWarningMessage('Workflow Lens: that worktree is no longer listed by git; the list was refreshed.');
+      notify.warn('Workflow Lens: that worktree is no longer listed by git; the list was refreshed.');
       this.worktrees = undefined;
       this.apply();
     };
@@ -731,47 +758,75 @@ export class CodeController implements vscode.Disposable {
     const { w, info } = r;
     if (op === 'open' || op === 'reveal') {
       if (!isDir(w.path)) {
-        void vscode.window.showWarningMessage(`Workflow Lens: the folder ${w.path} no longer exists (use Prune to make git forget it).`);
+        notify.warn(`Workflow Lens: the folder ${w.path} no longer exists (use Prune to make git forget it).`);
         return;
       }
       if (op === 'open') void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(w.path), { forceNewWindow: true });
       else void vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(w.path));
       return;
     }
-    await this.removeWorktree(w, info, deleteBranch);
+    await this.removeWorktree(w, info, r.list, deleteBranch);
   }
 
-  private async removeWorktree(w: WorktreeView, info: RepoInfo, deleteBranch: boolean) {
+  /** Who works in a worktree, what it holds, and what is open there: see removalVerdict. */
+  private async removalCheck(w: WorktreeView, info: RepoInfo, list: PorcelainWorktree[], real: string | undefined, admin: string | undefined) {
+    const run = w.runId ? this.store.getRun(w.runId) : undefined;
+    const live = liveSessions(this.configDir());
+    // Sessions in it: those whose latest worktree-state record names it, and those started there.
+    const ids = new Set(this.scanner?.sessionsInWorktree((p) => p === w.path || (!!real && (p === real || realOr(p) === real))) ?? []);
+    for (const p of new Set([w.path, real].filter((x): x is string => !!x))) {
+      try {
+        for (const f of fs.readdirSync(path.join(this.config.projectsDir(), projectSlug(p)))) {
+          const id = sessionIdOfTranscript(f);
+          if (id) ids.add(id);
+        }
+      } catch {
+        /* no sessions started there */
+      }
+    }
+    return removalVerdict({
+      real,
+      others: list.filter((x) => x.path !== w.path).map((x) => realOr(x.path)),
+      run: run ? { name: run.name, status: run.status } : undefined,
+      liveSessions: [...ids].filter((id) => live.has(id)),
+      submodules: await worktreeSubmodules(real, admin),
+      workspaceFolders: this.config.workspaceFolders().map(realOr),
+    });
+  }
+
+  private async removeWorktree(w: WorktreeView, info: RepoInfo, list: PorcelainWorktree[], deleteBranch: boolean) {
     const name = `${w.path}${w.branch ? ` (branch ${w.branch})` : ''}`;
+    const refuse = (why: string) => notify.error(`Workflow Lens: not removing ${w.path}: ${why}.`);
     if (w.main) {
-      void vscode.window.showWarningMessage('Workflow Lens: the main worktree cannot be removed.');
+      notify.warn('Workflow Lens: the main worktree cannot be removed.');
       return;
     }
     if (w.locked) {
-      void vscode.window.showWarningMessage(`Workflow Lens: ${w.path} is locked${typeof w.locked === 'string' ? ` (${w.locked})` : ''}. Unlock it with git worktree unlock first.`);
+      notify.warn(`Workflow Lens: ${w.path} is locked${typeof w.locked === 'string' ? ` (${w.locked})` : ''}. Unlock it with git worktree unlock first.`);
       return;
     }
     // Missing means nothing at all is at the path (a dangling link is something: checked below).
     const missing = !lexists(w.path);
     if (w.prunable && !missing) {
-      void vscode.window.showWarningMessage(`Workflow Lens: git lists ${w.path} as prunable, but something is at that path. Not removing it; check it by hand.`);
+      notify.warn(`Workflow Lens: git lists ${w.path} as prunable, but something is at that path. Not removing it; check it by hand.`);
       return;
     }
-    let check: { real: string } | { error: string } | undefined;
+    let real: string | undefined;
+    let admin: string | undefined;
     let changes: string[] = [];
-    if (!missing) {
-      check = checkLinkedWorktree(w.path, info.commonDir);
-      if ('error' in check) {
-        void vscode.window.showErrorMessage(`Workflow Lens: not removing ${w.path}: ${check.error}`);
-        return;
-      }
+    if (missing) {
+      admin = worktreeAdminDir(info.commonDir, w.path);
+    } else {
+      const check = checkLinkedWorktree(w.path, info.commonDir);
+      if ('error' in check) return refuse(check.error.replace(/\.$/, ''));
+      real = check.real;
+      admin = check.admin;
       const c = await worktreeChanges(w.path);
-      if ('error' in c) {
-        void vscode.window.showErrorMessage(`Workflow Lens: not removing ${w.path}: could not read its changes (${c.error}).`);
-        return;
-      }
+      if ('error' in c) return refuse(`could not read its changes (${c.error})`);
       changes = c;
     }
+    const verdict = await this.removalCheck(w, info, list, real, admin);
+    if (verdict.refuse) return refuse(verdict.refuse);
     // "Also delete the branch": only when git still says it is merged into the default branch.
     const repoView = this.worktrees?.repos.find((x) => x.repo === w.repo);
     let branchToDelete: string | undefined;
@@ -784,10 +839,12 @@ export class CodeController implements vscode.Disposable {
       : w.branch
         ? `\n\nThe branch ${w.branch} is kept.`
         : '';
+    const gitData = `git's own data for this worktree (its index, HEAD and reflog, in ${admin ?? 'the repository'}) is deleted for good: a folder restored from the trash is no longer a working worktree.`;
+    const warn = verdict.warnings.length ? `\n\n${verdict.warnings.join('\n')}` : '';
     if (missing) {
       const ok = await vscode.window.showWarningMessage(
         `Make git forget the worktree ${name}?`,
-        { modal: true, detail: `Its folder no longer exists. git worktree remove deletes git's record of it; nothing else changes.${branchLine}` },
+        { modal: true, detail: `Its folder no longer exists. git worktree remove deletes git's record of it (its index, HEAD and reflog); nothing else changes.${branchLine}` },
         'Remove',
       );
       if (ok !== 'Remove') return;
@@ -796,7 +853,7 @@ export class CodeController implements vscode.Disposable {
         `${w.path} has ${plural(changes.length, 'uncommitted change')}.`,
         {
           modal: true,
-          detail: `git refuses to remove a worktree with uncommitted changes:\n${listed(changes)}\n\nCommit or stash them first, or force the removal.`,
+          detail: `git refuses to remove a worktree with uncommitted changes:\n${listed(changes)}\n\nCommit or stash them first, or force the removal.${warn}`,
         },
         'Force Remove…',
       );
@@ -805,7 +862,7 @@ export class CodeController implements vscode.Disposable {
         `Force-remove ${name} with ${plural(changes.length, 'uncommitted change')}?`,
         {
           modal: true,
-          detail: `These changes are not in any commit:\n${listed(changes)}\n\nThe folder ${check && 'real' in check ? check.real : w.path} is moved to the trash with them (and with ignored files such as build output), and git forgets the worktree.${branchLine}`,
+          detail: `These changes are not in any commit:\n${listed(changes)}\n\nThe folder ${real} is moved to the trash with them (and with ignored files such as build output), and git forgets the worktree. ${gitData}${branchLine}${warn}`,
         },
         'Force Remove',
       );
@@ -815,40 +872,33 @@ export class CodeController implements vscode.Disposable {
         `Remove the worktree ${name}?`,
         {
           modal: true,
-          detail: `Nothing is uncommitted. The folder ${check && 'real' in check ? check.real : w.path} is moved to the trash (with ignored files such as build output), and git forgets the worktree (git worktree remove).${branchLine}`,
+          detail: `Nothing is uncommitted. The folder ${real} is moved to the trash (with ignored files such as build output), and git forgets the worktree (git worktree remove). ${gitData}${branchLine}${warn}`,
         },
         'Remove',
       );
       if (ok !== 'Remove') return;
     }
     // Checked again: the worktree may have changed while the dialog was open.
+    const changed = () => {
+      refuse('it changed while the dialog was open');
+      this.worktrees = undefined;
+      this.apply();
+    };
     const again = await this.resolveWorktree(w.id);
-    if (!again || again.w.head !== w.head || again.w.branch !== w.branch || !!again.w.locked) {
-      void vscode.window.showErrorMessage(`Workflow Lens: not removing ${w.path}: it changed while the dialog was open.`);
-      this.worktrees = undefined;
-      this.apply();
-      return;
-    }
-    if (missing && lexists(w.path)) {
-      // git worktree remove would delete a folder that reappeared, without the trash.
-      void vscode.window.showErrorMessage(`Workflow Lens: not removing ${w.path}: its folder exists again.`);
-      this.worktrees = undefined;
-      this.apply();
-      return;
-    }
+    if (!again || again.w.head !== w.head || again.w.branch !== w.branch || !!again.w.locked) return changed();
+    if (missing && lexists(w.path)) return changed(); // git worktree remove would delete a folder that reappeared, without the trash
     if (!missing) {
       const re = checkLinkedWorktree(w.path, info.commonDir);
       const c2 = await worktreeChanges(w.path);
-      if ('error' in re || !check || 'error' in check || re.real !== check.real || 'error' in c2 || c2.length !== changes.length) {
-        void vscode.window.showErrorMessage(`Workflow Lens: not removing ${w.path}: it changed while the dialog was open.`);
-        this.worktrees = undefined;
-        this.apply();
-        return;
-      }
+      if ('error' in re || re.real !== real || 'error' in c2 || c2.length !== changes.length) return changed();
+    }
+    const verdict2 = await this.removalCheck(w, info, again.list, real, missing ? worktreeAdminDir(info.commonDir, w.path) : admin);
+    if (verdict2.refuse) return refuse(verdict2.refuse);
+    if (!missing && real) {
       try {
-        await vscode.workspace.fs.delete(vscode.Uri.file(re.real), { recursive: true, useTrash: true });
+        await vscode.workspace.fs.delete(vscode.Uri.file(real), { recursive: true, useTrash: true });
       } catch (e) {
-        void vscode.window.showErrorMessage(`Workflow Lens: could not move ${re.real} to the trash (${(e as Error).message}). Nothing was removed.`);
+        notify.error(`Workflow Lens: could not move ${real} to the trash (${(e as Error).message}). Nothing was removed.`);
         return;
       }
     }
@@ -859,8 +909,8 @@ export class CodeController implements vscode.Disposable {
       const b = await gitDeleteMergedBranch(info.root, branchToDelete);
       msgs.push(b.code === 0 ? `Deleted the branch ${branchToDelete}.` : `The branch ${branchToDelete} was kept: ${b.stderr.split('\n')[0] || 'git branch -d failed'}`);
     }
-    if (rm.code === 0) void vscode.window.showInformationMessage(`Workflow Lens: removed the worktree ${w.path}${missing ? '' : ' (its folder is in the trash)'}. ${msgs.join(' ')}`.trim());
-    else void vscode.window.showErrorMessage(`Workflow Lens: ${msgs.join(' ')}`);
+    if (rm.code === 0) notify.info(`Workflow Lens: removed the worktree ${w.path}${missing ? '' : ' (its folder is in the trash)'}. ${msgs.join(' ')}`);
+    else notify.error(`Workflow Lens: ${msgs.join(' ')}`);
     this.wtSizes.delete(w.id);
     this.worktrees = undefined;
     this.apply();
@@ -871,22 +921,31 @@ export class CodeController implements vscode.Disposable {
     if (!repo) return;
     const list = await listWorktrees(repo.root);
     if ('error' in list) {
-      void vscode.window.showErrorMessage(`Workflow Lens: ${list.error}`);
+      notify.error(`Workflow Lens: ${list.error}`);
       return;
     }
     const prunable = list.filter((w) => w.prunable && !w.locked);
     if (!prunable.length) {
-      void vscode.window.showInformationMessage('Workflow Lens: no worktree of this repository needs pruning.');
+      notify.info('Workflow Lens: no worktree of this repository needs pruning.');
+      return;
+    }
+    // Pruning deletes git's folder of each one, with the submodule repositories kept there.
+    const withModules = prunable.filter((w) => {
+      const admin = worktreeAdminDir(repo.commonDir, w.path);
+      return !!admin && lexists(path.join(admin, 'modules'));
+    });
+    if (withModules.length) {
+      notify.error(`Workflow Lens: not pruning: git keeps submodule repositories for ${withModules.map((w) => w.path).slice(0, 3).join(', ')}${withModules.length > 3 ? ', …' : ''}, and pruning would delete them for good. Prune by hand if you are sure.`);
       return;
     }
     const ok = await vscode.window.showWarningMessage(
       `Prune ${plural(prunable.length, 'worktree')} of ${repo.root}?`,
-      { modal: true, detail: `Their folders no longer exist. git worktree prune deletes git's records of them; no file or branch changes:\n${prunable.map((w) => w.path).slice(0, 20).join('\n')}${prunable.length > 20 ? `\n… and ${prunable.length - 20} more` : ''}` },
+      { modal: true, detail: `Their folders no longer exist. git worktree prune deletes git's records of them (index, HEAD, reflog); no file or branch changes:\n${prunable.map((w) => w.path).slice(0, 20).join('\n')}${prunable.length > 20 ? `\n… and ${prunable.length - 20} more` : ''}` },
       'Prune',
     );
     if (ok !== 'Prune') return;
     const r = await gitWorktreePrune(repo.root);
-    if (r.code !== 0) void vscode.window.showErrorMessage(`Workflow Lens: git worktree prune failed: ${r.stderr.split('\n')[0] || r.code}`);
+    if (r.code !== 0) notify.error(`Workflow Lens: git worktree prune failed: ${r.stderr.split('\n')[0] || r.code}`);
     this.worktrees = undefined;
     this.apply();
   }
@@ -960,7 +1019,7 @@ export class CodeController implements vscode.Disposable {
 
   private async cleanup(slug: string, days: number, ids: string[], archive: boolean) {
     if (this.cleanupBusy) {
-      void vscode.window.showInformationMessage('Workflow Lens: a clean-up is already running.');
+      notify.info('Workflow Lens: a clean-up is already running.');
       return;
     }
     this.cleanupBusy = true;
@@ -1017,13 +1076,13 @@ export class CodeController implements vscode.Disposable {
       if (!folder) return;
       const realFolder = realOr(folder);
       if (insidePath(realOr(this.configDir()), realFolder)) {
-        void vscode.window.showErrorMessage('Workflow Lens: choose a folder outside the Claude config folder for the archive. Nothing was changed.');
+        notify.error('Workflow Lens: choose a folder outside the Claude config folder for the archive. Nothing was changed.');
         return;
       }
       const again = await check();
       const targets = first.ok.filter((t) => again.ok.some((a) => a.sessionId === t.sessionId && a.paths.join('\0') === t.paths.join('\0')));
       if (targets.length !== first.ok.length) {
-        void vscode.window.showErrorMessage('Workflow Lens: some sessions changed while the dialog was open. Nothing was changed; list them again.');
+        notify.error('Workflow Lens: some sessions changed while the dialog was open. Nothing was changed; list them again.');
         void this.cleanupList(slug, days);
         return;
       }
@@ -1035,7 +1094,7 @@ export class CodeController implements vscode.Disposable {
         () => writeArchive(realProject, names, out),
       );
       if ('error' in res) {
-        void vscode.window.showErrorMessage(`Workflow Lens: the archive could not be written (${res.error}). Nothing was moved to the trash.`);
+        notify.error(`Workflow Lens: the archive could not be written (${res.error}). Nothing was moved to the trash.`);
         return;
       }
       archived = { file: out, bytes: res.bytes };
@@ -1060,8 +1119,8 @@ export class CodeController implements vscode.Disposable {
     }
     const freed = moved.reduce((n, t) => n + t.bytes, 0);
     const msg = `Workflow Lens: moved ${plural(moved.length, 'session')} (${fmtSize(freed)}) to the trash${archived ? ` after archiving them to ${archived.file} (${fmtSize(archived.bytes)})` : ''}.`;
-    if (failed.length) void vscode.window.showWarningMessage(`${msg} ${plural(failed.length, 'session')} could not be moved: ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? '; …' : ''}`);
-    else void vscode.window.showInformationMessage(msg);
+    if (failed.length) notify.warn(`${msg} ${plural(failed.length, 'session')} could not be moved: ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? '; …' : ''}`);
+    else notify.info(msg);
     // Rescan just this project.
     const live = new Set(liveSessions(this.configDir()).keys());
     const r = await scanProject(path.join(projectsDir, slug), { live });

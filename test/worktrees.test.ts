@@ -14,11 +14,15 @@ import {
   parseLeftRight,
   parseStatusPorcelain,
   parseWorktreePorcelain,
+  removalVerdict,
   repoOf,
   repoWorktrees,
+  sameSubject,
   shortBranch,
+  worktreeAdminDir,
   worktreeChanges,
   worktreeId,
+  worktreeSubmodules,
 } from '../src/data/gitOps';
 import { Limiter, run } from '../src/data/exec';
 
@@ -178,7 +182,9 @@ test('worktrees of a repository: the main one first, Claude worktrees, changes, 
 
 test('only a linked worktree of the repository passes the removal check', async () => {
   const r = repo();
-  assert.deepEqual(checkLinkedWorktree(r.merged, r.commonDir), { real: r.merged });
+  const admin = worktreeAdminDir(r.commonDir, r.merged)!;
+  assert.equal(path.dirname(admin), path.join(r.commonDir, 'worktrees'));
+  assert.deepEqual(checkLinkedWorktree(r.merged, r.commonDir), { real: r.merged, admin });
   assert.match((checkLinkedWorktree(r.main, r.commonDir) as { error: string }).error, /main worktree/);
   const link = path.join(r.root, 'link');
   fs.symlinkSync(r.merged, link);
@@ -208,6 +214,72 @@ test('removing a worktree whose folder is gone, and deleting only merged branche
   assert.match(g(r.main, 'branch', '--list', 'feat'), /feat/);
 });
 
+test("git's folder for a worktree is found from its gitdir file, even when the folder is gone", () => {
+  const r = repo();
+  const a = worktreeAdminDir(r.commonDir, r.busy);
+  assert.ok(a && fs.existsSync(path.join(a, 'HEAD')));
+  assert.notEqual(a, worktreeAdminDir(r.commonDir, r.merged));
+  fs.rmSync(r.busy, { recursive: true, force: true });
+  assert.equal(worktreeAdminDir(r.commonDir, r.busy), a);
+  assert.equal(worktreeAdminDir(r.commonDir, path.join(r.root, 'other')), undefined);
+  assert.equal(worktreeAdminDir(r.commonDir, r.main), undefined, 'the main worktree has none');
+});
+
+test('submodules: gitlinks in the index or submodule repositories in git\'s folder block a removal', async () => {
+  const r = repo();
+  const admin = worktreeAdminDir(r.commonDir, r.merged)!;
+  assert.deepEqual(await worktreeSubmodules(r.merged, admin), { found: false });
+  // A gitlink (mode 160000), as `git submodule add` leaves in the index.
+  const sha = g(r.main, 'rev-parse', 'HEAD').trim();
+  g(r.merged, 'update-index', '--add', '--cacheinfo', `160000,${sha},lib`);
+  assert.deepEqual(await worktreeSubmodules(r.merged, admin), { found: true });
+  // A submodule repository kept in git's folder for the worktree (also when the folder is gone).
+  const adminBusy = worktreeAdminDir(r.commonDir, r.busy)!;
+  fs.mkdirSync(path.join(adminBusy, 'modules', 'lib'), { recursive: true });
+  fs.rmSync(r.busy, { recursive: true, force: true });
+  assert.deepEqual(await worktreeSubmodules(undefined, adminBusy), { found: true });
+  assert.ok((await worktreeSubmodules(path.join(r.root, 'not-a-repo-at-all'), undefined)).found === false);
+  const plain = fs.mkdtempSync(path.join(r.root, 'plain-'));
+  assert.ok((await worktreeSubmodules(plain, undefined)).error, 'not a repository: an error, so the removal is refused');
+});
+
+test('removal verdict: in use, holding other worktrees or submodules refuses; an open folder warns', () => {
+  const base = { real: '/r/wt', others: ['/r', '/r/wt2'], liveSessions: [], submodules: { found: false }, workspaceFolders: ['/r'] };
+  assert.deepEqual(removalVerdict(base), { warnings: [] }, '/r/wt2 is a sibling, /r contains it');
+  assert.match(removalVerdict({ ...base, run: { name: 'build', status: 'running' } }).refuse!, /build that uses it is still running/);
+  assert.match(removalVerdict({ ...base, run: { name: 'build', status: 'stalled' } }).refuse!, /still running/);
+  assert.equal(removalVerdict({ ...base, run: { name: 'build', status: 'completed' } }).refuse, undefined);
+  assert.match(removalVerdict({ ...base, liveSessions: ['11111111-1111-4111-8111-111111111111'] }).refuse!, /session is open in it \(11111111\)/);
+  assert.match(removalVerdict({ ...base, submodules: { found: true } }).refuse!, /submodules/);
+  assert.match(removalVerdict({ ...base, submodules: { found: false, error: 'bad index' } }).refuse!, /could not check it for submodules/);
+  assert.match(removalVerdict({ ...base, others: ['/r', '/r/wt/.claude/worktrees/b'] }).refuse!, /other worktrees are inside it \(\/r\/wt\/\.claude\/worktrees\/b\)/);
+  assert.deepEqual(removalVerdict({ ...base, workspaceFolders: ['/r', '/r/wt/src'] }).warnings, ['/r/wt/src is open in this window as a workspace folder; it will be missing.']);
+  assert.equal(removalVerdict({ ...base, real: undefined, others: ['/r/wt/x'] }).refuse, undefined, 'a missing folder holds nothing');
+});
+
+test('worktree changes include submodule changes', async () => {
+  const r = repo();
+  // A nested repository registered as a gitlink, with a new commit: a submodule change.
+  const sub = path.join(r.merged, 'lib');
+  fs.mkdirSync(sub);
+  g(sub, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(sub, 'x'), '1');
+  g(sub, 'add', 'x');
+  g(sub, 'commit', '-q', '-m', 'one');
+  g(r.merged, 'add', 'lib');
+  g(r.merged, 'commit', '-q', '-m', 'add lib');
+  assert.deepEqual(await worktreeChanges(r.merged), []);
+  fs.writeFileSync(path.join(sub, 'x'), '2');
+  assert.deepEqual(await worktreeChanges(r.merged), ['M lib'], 'a dirty submodule is a change');
+});
+
+test('commit subjects match despite spacing or a cut', () => {
+  assert.ok(sameSubject('Fix the  thing', 'Fix the thing'));
+  assert.ok(sameSubject('Add a long subject line that was cut…', 'Add a long subject line that was cut short in the transcript'));
+  assert.ok(!sameSubject('Fix', 'Fix the thing'), 'too short to be a cut');
+  assert.ok(!sameSubject('Something else entirely', 'Fix the thing'));
+});
+
 test('git show: only commit hashes, in the given repository', async () => {
   const r = repo();
   const sha = g(r.busy, 'rev-parse', 'HEAD').trim();
@@ -218,6 +290,12 @@ test('git show: only commit hashes, in the given repository', async () => {
   assert.deepEqual(await gitShow(r.main, '--output=/tmp/x'), { error: 'Not a commit hash.' });
   assert.deepEqual(await gitShow(r.main, 'HEAD'), { error: 'Not a commit hash.' });
   assert.ok('error' in (await gitShow(r.main, 'f'.repeat(40))));
-  const cut = await gitShow(r.busy, sha, 64);
+  const cut = await gitShow(r.busy, sha, { maxBytes: 64 });
   assert.ok('text' in cut && /cut at/.test(cut.text));
+  // With the transcript's subject: shown when it matches, refused when the hash names another commit.
+  assert.ok('text' in (await gitShow(r.busy, sha.slice(0, 7), { subject: 'second' })));
+  const other = await gitShow(r.busy, sha.slice(0, 7), { subject: 'a commit from another repository' });
+  assert.ok('error' in other && other.mismatch);
+  const tree = g(r.busy, 'rev-parse', 'HEAD^{tree}').trim();
+  assert.ok('error' in (await gitShow(r.busy, tree)), 'a tree is not a commit');
 });

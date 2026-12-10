@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { after, test } from 'node:test';
 import { pathSize } from '../src/data/diskUsage';
 import { run } from '../src/data/exec';
+import { MAX_CLEANUP_BATCH } from '../src/shared/code';
 import { archiveName, checkSessionTrashable, cleanupCandidates, readSessionTitle, RECENT_MS, scanProject, scanStorage, taskOutputRoots, writeArchive } from '../src/data/storage';
 
 const DAY = 86400e3;
@@ -131,6 +132,13 @@ test('cleanup candidates: older than the chosen age, never live or recent sessio
   assert.deepEqual(list.sessions.map((x) => x.sessionId), [S1]);
   assert.deepEqual(list.skipped, { live: 1, recent: 1 });
   assert.deepEqual(cleanupCandidates('-w', [s(S1, 100)], 180, now, new Set()).sessions, []);
+  // At most one batch, the oldest first; the rest is counted.
+  const many = Array.from({ length: MAX_CLEANUP_BATCH + 5 }, (_, i) => s(`${i.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`, 100 + i));
+  const batch = cleanupCandidates('-w', many, 60, now, new Set());
+  assert.equal(batch.sessions.length, MAX_CLEANUP_BATCH);
+  assert.equal(batch.more, 5);
+  assert.equal(batch.sessions[0].mtime, now - (100 + MAX_CLEANUP_BATCH + 4) * DAY);
+  assert.equal(cleanupCandidates('-w', [s(S1, 100)], 60, now, new Set()).more, undefined);
 });
 
 test('a session may be trashed only from a real project folder, when idle and not live', async () => {
@@ -194,6 +202,7 @@ test('archives: written with tar, checked by listing them back, never overwritin
   const r = await writeArchive(c.proj, names, out);
   assert.ok('ok' in r, JSON.stringify(r));
   assert.ok(r.bytes > 0);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600, 'readable by its owner only, like the transcripts');
   const listed = await run('tar', ['-tzf', out]);
   assert.match(listed.stdout, new RegExp(`${S1}/subagents/agent-a1\\.jsonl`));
   assert.deepEqual(await writeArchive(c.proj, names, out), { error: `${out} already exists` });
@@ -202,8 +211,11 @@ test('archives: written with tar, checked by listing them back, never overwritin
   assert.deepEqual(await writeArchive(c.proj, [], path.join(dest, 'z.tar.gz')), { error: 'nothing to archive' });
   const missing = await writeArchive(c.proj, [`${S2}.jsonl`, '44444444-4444-4444-8444-444444444444.jsonl'], path.join(dest, 'w.tar.gz'));
   assert.ok('error' in missing, 'a name tar cannot find fails the archive');
+  assert.ok(!fs.existsSync(path.join(dest, 'w.tar.gz')), 'an incomplete archive is not left behind');
   const noTar = await writeArchive(c.proj, names, path.join(dest, 'v.tar.gz'), { tar: 'definitely-not-tar-wl' });
   assert.deepEqual(noTar, { error: 'tar is not installed or not on the PATH' });
+  assert.ok(!fs.existsSync(path.join(dest, 'v.tar.gz')));
+  assert.ok(fs.existsSync(out), 'the first archive is untouched');
 });
 
 test('session titles come from the latest ai-title record, at the end or the start', () => {

@@ -26,6 +26,8 @@ import {
   claudeWorktreeName,
   filterCodeSessions,
   fmtSize,
+  MAX_CLEANUP_BATCH,
+  noteText,
   parseCodeRequest,
   parsePrUrl,
   prStateLabel,
@@ -216,12 +218,18 @@ test('scanner: pull requests, commits, files, worktrees and who did what', () =>
   assert.equal(sc.agentLabel(runCommit.actor, '-w-repo'), 'implement');
   assert.equal(sc.agentLabel({ kind: 'agent', sessionId: S1, agentId: 'a1234567' }, '-w-repo'), 'Open the PR');
   // Commit ids resolve back to the hash and its folders.
-  assert.deepEqual(findCommit(sessions, commits[1].id), { sha: 'bbbbbbb', dirs: ['/tmp/split', '/w/repo'] });
+  assert.deepEqual(findCommit(sessions, commits[1].id), { sha: 'bbbbbbb', subject: 'b', dirs: ['/tmp/split', '/w/repo'] });
   assert.equal(findCommit(sessions, 'f'.repeat(24)), undefined);
   const main = s.transcripts.find((t) => t.kind === 'main')!;
   assert.deepEqual([...main.files.keys()], ['/w/repo/src/a.ts']);
   assert.equal(main.files.get('/w/repo/src/a.ts')!.display, path.join('src', 'a.ts'));
   assert.deepEqual([...sc.worktreeEntries().keys()], ['/w/repo/.claude/worktrees/feat']);
+  assert.deepEqual(sc.sessionsInWorktree('/w/repo/.claude/worktrees/feat'), [S1], 'entered and not left');
+  // Leaving the worktree (a null record) means the session is no longer in it.
+  fs.appendFileSync(path.join(proj, `${S1}.jsonl`), line({ type: 'worktree-state', worktreeSession: null, sessionId: S1 }));
+  scanAll(sc);
+  assert.deepEqual(sc.sessionsInWorktree('/w/repo/.claude/worktrees/feat'), []);
+  assert.deepEqual([...sc.worktreeEntries().keys()], ['/w/repo/.claude/worktrees/feat'], 'who created it is kept');
   // Appends are read incrementally; a replaced file is read again from the start.
   fs.appendFileSync(path.join(proj, `${S1}.jsonl`), bash('toolu_5', 'git commit -m c', 70) + result('toolu_5', '[main ccccccc] c', 71));
   scanAll(sc);
@@ -266,6 +274,9 @@ test('Code requests are validated strictly', () => {
   assert.equal(parseCodeRequest({ action: 'cleanup', slug: '-w-repo', days: 7, sessions: [S1] }), undefined, 'only the offered ages');
   assert.equal(parseCodeRequest({ action: 'cleanup', slug: '../..', days: 60, sessions: [S1] }), undefined);
   assert.equal(parseCodeRequest({ action: 'cleanup', slug: '-w-repo', days: 60, sessions: [S1, 'x'] }), undefined, 'one bad id rejects the request');
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `${i.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`);
+  assert.equal((parseCodeRequest({ action: 'cleanup', slug: '-w', days: 60, sessions: ids(MAX_CLEANUP_BATCH) }) as { sessions: string[] }).sessions.length, MAX_CLEANUP_BATCH);
+  assert.equal(parseCodeRequest({ action: 'cleanup', slug: '-w', days: 60, sessions: ids(MAX_CLEANUP_BATCH + 1) }), undefined, 'more than a batch');
   assert.deepEqual(parseCodeRequest({ action: 'revealStorage', target: 'project', slug: '-w' }), { action: 'revealStorage', target: 'project', slug: '-w' });
   assert.equal(parseCodeRequest({ action: 'revealStorage', target: '/etc' }), undefined);
   assert.deepEqual(parseCodeRequest({ action: 'sizes' }), { action: 'sizes' });
@@ -336,6 +347,12 @@ test('sizes, PR state labels and the session filter', () => {
   assert.deepEqual(filterCodeSessions(sessions, prs, st, 'all', 'o/r#4').map((s) => s.sessionId), [S1]);
   assert.deepEqual(filterCodeSessions(sessions, prs, st, 'all', 'abc12').map((s) => s.sessionId), [S2]);
   assert.deepEqual(filterCodeSessions(sessions, prs, st, 'all', 'tidy').map((s) => s.sessionId), [S2]);
+});
+
+test('notification text cannot form links or break lines', () => {
+  assert.equal(noteText('not removing /r/[x](command:workbench.action.terminal.new): locked'), 'not removing /r/x(command:workbench.action.terminal.new): locked');
+  assert.equal(noteText('a\u0000b\nc\u202ed\u0007'), 'a b c d');
+  assert.equal(noteText('x'.repeat(2000)).length, 1000);
 });
 
 // ---------------------------------------------------------------- gh
