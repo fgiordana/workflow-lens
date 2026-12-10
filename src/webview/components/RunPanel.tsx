@@ -1,9 +1,11 @@
 import type { AgentSummary, BridgeInfo, ControlRequestState, RunView } from '../../shared/protocol';
 import { totalTokens } from '../../shared/protocol';
-import { fmtClock, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
+import { sumCosts } from '../../shared/pricing';
 import { ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
+import { costTitle, useShowCost } from './Cost';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -23,6 +25,7 @@ export function RunPanel(props: {
   const running = r.agents.filter((a) => a.status === 'running').length;
   const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
   const hasResult = r.result !== undefined || !!r.error;
+  const showCost = useShowCost();
   return (
     <section class="run">
       <header class="run-header">
@@ -46,6 +49,14 @@ export function RunPanel(props: {
           <Stat label="Tool calls" value={String(r.totals.toolCalls)} />
           <Stat label="Output tokens" value={fmtTokens(tok.output)} sub={tok.thinking ? `${fmtTokens(tok.thinking)} thinking` : undefined} />
           <Stat label="Total tokens" value={fmtTokens(totalTokens(tok))} sub={`${fmtTokens(tok.cacheRead)} cached`} title="input + cache read + cache write + output" />
+          {showCost && (
+            <Stat
+              label="Est. cost"
+              value={fmtCost(r.totals.cost)}
+              sub={r.totals.cost?.unpricedTokens ? 'partial' : undefined}
+              title={`${costTitle(r.totals.cost)}\nSum of the run's agents (the main session is not included).`}
+            />
+          )}
         </div>
         <div class="actions">
           <button class="btn danger" disabled={!isActive(r)} onClick={() => post({ type: 'action', runId: r.runId, action: 'stop' })} title="Ask Claude to stop this workflow (TaskStop)">
@@ -154,6 +165,7 @@ function RequestBanner({ req }: { req: ControlRequestState }) {
 // ------------------------------------------------------------------ timeline
 
 function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: number; selected: string | null; onSelect: (k: string | null) => void }) {
+  const showCost = useShowCost();
   if (!r.agents.length) return <Empty icon="loading~spin" title="Waiting for the first agent…" />;
   const live = r.agents.filter((a) => !a.cached);
   const t0 = r.startedAt ?? Math.min(...live.map((a) => a.startedAt ?? now));
@@ -165,13 +177,18 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
     .map((p) => ({ phase: p, agents: r.agents.filter((a) => a.phase === p.title || (!p.title && !a.phase)) }))
     .concat([{ phase: { index: 99, title: 'Other' }, agents: r.agents.filter((a) => a.phase && !phases.some((p) => p.title === a.phase)) }]);
   return (
-    <div class="timeline">
+    <div class={`timeline ${showCost ? 'with-cost' : ''}`}>
       <div class="tl-head">
         <div class="tl-cols">
           <span>Agent</span>
           <span class="num">Time</span>
           <span class="num">Tools</span>
           <span class="num">Out</span>
+          {showCost && (
+            <span class="num" title="Estimate at Anthropic API list prices">
+              Cost
+            </span>
+          )}
         </div>
         <div class="tl-axis">
           {ticks.slice(1).map((t) => (
@@ -191,6 +208,7 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
                 <span class="tl-phase-title">{phase.title}</span>
                 {phase.detail && <span class="muted">{phase.detail}</span>}
                 <span class="grow" />
+                {showCost && agents.length > 0 && <span class="muted num">{fmtCost(sumCosts(agents.map((a) => a.cost)))}</span>}
                 <span class="muted num">
                   {done}/{agents.length || '–'}
                 </span>
@@ -198,7 +216,7 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
             )}
             {!agents.length && <div class="tl-row pending muted">Not started</div>}
             {agents.map((a) => (
-              <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
+              <AgentRow agent={a} t0={t0} span={span} now={now} active={isActive(r)} showCost={showCost} selected={selected === a.key} onClick={() => onSelect(selected === a.key ? null : a.key)} />
             ))}
           </div>
         );
@@ -207,8 +225,13 @@ function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: numb
   );
 }
 
-function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: number; active: boolean; selected: boolean; onClick: () => void }) {
+function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: number; active: boolean; showCost: boolean; selected: boolean; onClick: () => void }) {
   const { agent: a, t0, span, now } = props;
+  const cost = props.showCost && (
+    <span class="num" title={costTitle(a.cost)}>
+      {fmtCost(a.cost)}
+    </span>
+  );
   const s = AGENT_STATUS[a.status];
   if (a.cached) {
     const ran = a.startedAt && a.endedAt ? fmtDuration(a.endedAt - a.startedAt) : '';
@@ -222,6 +245,7 @@ function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: n
           <span class="num muted" title="Run time in the earlier launch">{ran || '–'}</span>
           <span class="num">{a.toolCalls || '–'}</span>
           <span class="num">{a.tokens.output ? fmtTokens(a.tokens.output) : '–'}</span>
+          {cost}
         </div>
         <div class="tl-track" title={`${a.label} — result reused from an earlier launch`}>
           <span class="cached-tag"><Icon name="history" /> cached from an earlier launch{ran ? ` · ran ${ran}` : ''}</span>
@@ -244,6 +268,7 @@ function AgentRow(props: { agent: AgentSummary; t0: number; span: number; now: n
         <span class="num">{a.startedAt ? fmtDuration(end - start) : '–'}</span>
         <span class="num">{a.toolCalls || '–'}</span>
         <span class="num">{a.tokens.output ? fmtTokens(a.tokens.output) : '–'}</span>
+        {cost}
       </div>
       <div class="tl-track" title={`${a.label} — ${s.label}${a.lastAction ? `\n${a.lastAction}` : ''}`}>
         <span class={`bar tone-bg-${s.tone} ${a.status === 'running' ? 'live' : ''} ${a.cached ? 'cached' : ''}`} style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%` }} />

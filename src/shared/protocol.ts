@@ -13,6 +13,34 @@ export interface TokenUsage {
   thinking: number;
 }
 
+/** Estimated USD, per category, at API list prices (see src/shared/pricing.ts). */
+export interface CostParts {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  webSearch: number;
+}
+
+export interface ModelCost {
+  /** Normalized model id (raw id when it cannot be normalized). */
+  model: string;
+  /** undefined = the model has no known price. */
+  usd?: number;
+  tokens: TokenUsage;
+}
+
+export interface CostEstimate {
+  usd: number;
+  parts: CostParts;
+  /** Tokens from models without a known price (not included in usd). */
+  unpricedTokens: number;
+  byModel: ModelCost[];
+}
+
+/** Addresses an agent: a workflow agent by run + journal key. */
+export type AgentRef = { scope: 'run'; runId: string; agentKey: string };
+
 export interface PhaseView {
   index: number;
   title: string;
@@ -32,6 +60,7 @@ export interface AgentSummary {
   lastActivity?: number;
   toolCalls: number;
   tokens: TokenUsage;
+  cost: CostEstimate;
   /** Human-readable latest action, e.g. "Bash: Wait for watcher render". */
   lastAction?: string;
   /** True when the result was replayed from an earlier launch (resume cache). */
@@ -59,7 +88,7 @@ export interface RunView {
   /** Workflow return value (final state file), if finished. */
   result?: unknown;
   error?: string;
-  totals: { tokens: TokenUsage; toolCalls: number; agentsDone: number; agentsTotal: number };
+  totals: { tokens: TokenUsage; cost: CostEstimate; toolCalls: number; agentsDone: number; agentsTotal: number };
 }
 
 export interface ActivityItem {
@@ -100,7 +129,7 @@ export interface PromptPart {
 }
 
 export interface AgentDetail extends AgentSummary {
-  runId: string;
+  ref: AgentRef;
   transcriptPath?: string;
   prompt: PromptPart[];
   activity: ActivityItem[];
@@ -131,18 +160,18 @@ export interface BridgeInfo {
 // ---------------------------------------------------------------- messages
 
 export type HostToWebview =
-  | { type: 'state'; runs: RunView[]; requests: ControlRequestState[]; bridge: BridgeInfo; now: number }
-  | { type: 'agentDetail'; runId: string; detail: AgentDetail | null }
+  | { type: 'state'; runs: RunView[]; requests: ControlRequestState[]; bridge: BridgeInfo; showCost: boolean; now: number }
+  | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
   | { type: 'select'; runId: string; agentKey?: string };
 
 export type WebviewToHost =
   | { type: 'ready' }
-  | { type: 'selectAgent'; runId: string; agentKey: string | null }
+  | { type: 'selectAgent'; ref: AgentRef | null }
   | { type: 'action'; runId: string; action: ControlAction }
   | { type: 'openFile'; path: string }
   | { type: 'openScript'; runId: string }
   | { type: 'openJournal'; runId: string }
-  | { type: 'openTranscript'; runId: string; agentKey: string }
+  | { type: 'openTranscript'; ref: AgentRef }
   | { type: 'revealRun'; runId: string }
   | { type: 'openBridgeDocs' }
   | { type: 'copy'; text: string };

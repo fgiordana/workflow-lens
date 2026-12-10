@@ -1,3 +1,5 @@
+import type { CostEstimate } from './protocol';
+
 export function fmtDuration(ms: number): string {
   if (!isFinite(ms) || ms < 0) return '';
   const s = Math.floor(ms / 1000);
@@ -26,4 +28,31 @@ export function fmtClock(t?: number): string {
   if (!t) return '';
   const d = new Date(t);
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/** USD amount: <$0.01, $0.42, $12.3, $123, $1.2k, $3.4M. */
+export function fmtUsd(usd: number): string {
+  if (!isFinite(usd) || usd <= 0) return '$0';
+  if (usd < 0.01) return '<$0.01';
+  if (usd < 9.995) return `$${usd.toFixed(2)}`;
+  if (usd < 99.95) return `$${usd.toFixed(1)}`;
+  if (usd < 999.5) return `$${usd.toFixed(0)}`;
+  if (usd < 999_950) return `$${(usd / 1e3).toFixed(1)}k`;
+  return `$${(usd / 1e6).toFixed(1)}M`;
+}
+
+/**
+ * A cost estimate for display: '–' when nothing is priced, a '+' suffix when some tokens come
+ * from models without a known price (the amount is then a lower bound).
+ */
+export function fmtCost(c: Pick<CostEstimate, 'usd' | 'unpricedTokens'> | undefined | null): string {
+  if (!c || !isFinite(c.usd) || c.usd <= 0) return '–';
+  return `${fmtUsd(c.usd)}${c.unpricedTokens > 0 ? '+' : ''}`;
+}
+
+/** Short form for tree items and badges: "~$0.42", "<$0.01", or '' when nothing is priced. */
+export function fmtCostShort(c: Pick<CostEstimate, 'usd' | 'unpricedTokens'> | undefined | null): string {
+  const s = fmtCost(c);
+  if (s === '–') return '';
+  return s.startsWith('<') ? s : `~${s}`;
 }

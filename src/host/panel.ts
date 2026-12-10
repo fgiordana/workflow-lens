@@ -1,17 +1,20 @@
 // Dashboard webview panel: owns the HTML (strict CSP), relays state and agent details,
-// and executes webview requests after validating them.
+// and executes webview requests after validating them. Webview messages are untrusted:
+// ids are checked against strict patterns and resolved in the store; paths are never taken
+// from the webview except for openFile, which is checked against the selected agent's files
+// and the workspace.
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentDetail, HostToWebview, WebviewToHost } from '../shared/protocol';
-import type { WorkflowStore } from '../data/store';
+import type { AgentDetail, AgentRef, HostToWebview, WebviewToHost } from '../shared/protocol';
+import { parseAgentRef, type WorkflowStore } from '../data/store';
 import type { ControlClient } from './control';
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
-  private selected?: { runId: string; agentKey: string };
+  private selected?: AgentRef;
   private ready = false;
   private pendingSelect?: { runId: string; agentKey?: string };
   private stateTimer?: NodeJS.Timeout;
@@ -45,6 +48,12 @@ export class DashboardPanel implements vscode.Disposable {
     store.on('change', this.onStoreChange);
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
+    this.disposables.push(
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        // showCost, pricing, … (the store also emits 'change' when it re-prices).
+        if (e.affectsConfiguration('workflowLens')) this.scheduleState(0);
+      }),
+    );
   }
 
   dispose() {
@@ -79,17 +88,41 @@ export class DashboardPanel implements vscode.Disposable {
 
   private sendState() {
     if (!this.ready) return;
-    this.post({ type: 'state', runs: this.store.getRuns(), requests: this.control.list(), bridge: this.control.bridgeInfo(), now: Date.now() });
+    const showCost = vscode.workspace.getConfiguration('workflowLens').get<boolean>('showCost', true);
+    const snap = this.store.getSnapshot();
+    this.post({
+      type: 'state',
+      runs: snap.runs,
+      requests: this.control.list(),
+      bridge: this.control.bridgeInfo(),
+      showCost,
+      now: Date.now(),
+    });
   }
 
   private sendDetail(force: boolean) {
     if (!this.ready || !this.selected) return;
-    const detail = this.store.getAgentDetail(this.selected.runId, this.selected.agentKey);
+    const detail = this.store.getAgentDetail(this.selected);
     if (detail) this.mapImages(detail);
     const json = JSON.stringify(detail);
     if (!force && json === this.lastDetailJson) return;
     this.lastDetailJson = json;
-    this.post({ type: 'agentDetail', runId: this.selected.runId, detail });
+    this.post({ type: 'agentDetail', ref: this.selected, detail });
+  }
+
+  /**
+   * Webview requests to open a file are untrusted: only files of the selected agent (changed
+   * files, viewed images) or files inside the workspace may be opened.
+   */
+  private canOpen(p: string): boolean {
+    if (!path.isAbsolute(p) || p.length > 4096 || p.includes('\0')) return false;
+    const d = this.selected ? this.store.getAgentDetail(this.selected) : null;
+    if (d && (d.files.some((f) => f.path === p) || d.images.some((i) => i.path === p))) return true;
+    const norm = path.resolve(p);
+    return (vscode.workspace.workspaceFolders ?? []).some((f) => {
+      const root = path.resolve(f.uri.fsPath);
+      return norm.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+    });
   }
 
   private mapImages(d: AgentDetail) {
@@ -115,18 +148,21 @@ export class DashboardPanel implements vscode.Disposable {
           this.pendingSelect = undefined;
         }
         break;
-      case 'selectAgent':
-        this.selected = run && typeof m.agentKey === 'string' ? { runId: run.runId, agentKey: m.agentKey } : undefined;
+      case 'selectAgent': {
+        const ref = parseAgentRef(m.ref);
+        this.selected = ref && this.store.getRun(ref.runId) ? ref : undefined;
         this.lastDetailJson = '';
         if (this.selected) this.sendDetail(true);
+        else if (ref) this.post({ type: 'agentDetail', ref, detail: null });
         break;
+      }
       case 'action':
         if (run && (m.action === 'stop' || m.action === 'resume' || m.action === 'restart')) {
           void vscode.commands.executeCommand(`workflowLens.${m.action}Run`, { kind: 'run', run });
         }
         break;
       case 'openFile':
-        if (typeof m.path === 'string' && path.isAbsolute(m.path)) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(m.path));
+        if (typeof m.path === 'string' && this.canOpen(m.path)) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(m.path));
         break;
       case 'openScript':
         if (paths?.script) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(paths.script));
@@ -135,7 +171,8 @@ export class DashboardPanel implements vscode.Disposable {
         if (paths) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(paths.journal));
         break;
       case 'openTranscript': {
-        const f = paths && typeof m.agentKey === 'string' ? paths.transcript(m.agentKey) : undefined;
+        const ref = parseAgentRef(m.ref);
+        const f = ref ? this.store.transcriptFor(ref) : undefined;
         if (f) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(f));
         break;
       }

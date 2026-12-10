@@ -2,7 +2,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ControlAction, RunStatus, RunView } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, projectSlug } from '../data/store';
-import { fmtDuration } from '../shared/format';
+import { fmtCostShort, fmtDuration } from '../shared/format';
+import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
 import { DashboardPanel } from './panel';
 import { RunsTree, type Node } from './tree';
@@ -15,17 +16,27 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (cfg().get<boolean>('showAllProjects') || !vscode.workspace.workspaceFolders?.length) return null;
     return vscode.workspace.workspaceFolders.map((f) => projectSlug(f.uri.fsPath));
   };
+  const showCost = () => cfg().get<boolean>('showCost', true);
+  let pricingWarning = '';
+  const pricing = () => {
+    const { table, warnings } = buildPriceTable(DEFAULT_PRICES, cfg().get<unknown>('pricing'));
+    const w = warnings.join('; ');
+    if (w && w !== pricingWarning) void vscode.window.showWarningMessage(`Workflow Lens: ignoring invalid workflowLens.pricing entries: ${w.slice(0, 500)}`);
+    pricingWarning = w;
+    return table;
+  };
   const storeOpts = () => ({
     projectsDir: projectsDir(),
     projects: projects(),
     workspaceRoot,
     stallMinutes: cfg().get<number>('stallMinutes', 10),
     historyDays: cfg().get<number>('historyDays', 7),
+    pricing: pricing(),
   });
 
   const store = new WorkflowStore(storeOpts());
   const control = new ControlClient(workspaceRoot ?? process.cwd());
-  const tree = new RunsTree(store);
+  const tree = new RunsTree(store, showCost);
   const view = vscode.window.createTreeView('workflowLens.runs', { treeDataProvider: tree, showCollapseAll: true });
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
@@ -71,6 +82,10 @@ export function activate(ctx: vscode.ExtensionContext) {
     const md = new vscode.MarkdownString();
     md.appendMarkdown('**Workflow Lens**\n\n');
     for (const r of runs.slice(0, 8)) md.appendMarkdown(`- ${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}\n`);
+    if (showCost() && active.length) {
+      const cost = fmtCostShort(sumCosts(active.map((r) => r.totals.cost)));
+      if (cost) md.appendMarkdown(`\nActive work so far: ${cost} (estimate at API list prices)\n`);
+    }
     status.tooltip = md;
     status.show();
   }
@@ -84,7 +99,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     for (const r of runs) {
       const prev = lastStatus.get(r.runId);
       if (!prev || prev === r.status) continue;
-      const took = r.startedAt && r.endedAt ? ` in ${fmtDuration(r.endedAt - r.startedAt)}` : '';
+      const cost = showCost() ? fmtCostShort(r.totals.cost) : '';
+      const took = (r.startedAt && r.endedAt ? ` in ${fmtDuration(r.endedAt - r.startedAt)}` : '') + (cost ? ` (${cost})` : '');
       const open = 'Open';
       const show = (p: Thenable<string | undefined>) =>
         p.then((c) => c === open && DashboardPanel.show(ctx, store, control, roots(), { runId: r.runId }));
@@ -131,8 +147,8 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(
     vscode.commands.registerCommand('workflowLens.openDashboard', () => DashboardPanel.show(ctx, store, control, roots())),
     vscode.commands.registerCommand('workflowLens.refresh', () => {
-      store.refresh();
-      onChange();
+      // refreshNow emits 'change' (trees, status bar and the dashboard) when anything changed.
+      if (!store.refreshNow()) onChange();
     }),
     vscode.commands.registerCommand('workflowLens.showRun', (node?: Node) => {
       const run = runOf(node);
@@ -160,8 +176,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('workflowLens')) {
-        store.setOptions(storeOpts());
-        onChange();
+        // setOptions emits 'change' (onChange and the dashboard) when the views changed;
+        // otherwise (showCost, notifications, …) the trees still re-render here.
+        if (!store.setOptions(storeOpts())) onChange();
       }
     }),
   );
