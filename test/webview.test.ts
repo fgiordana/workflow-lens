@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  SIDEBAR_MAX,
+  SIDEBAR_MIN,
   activitySignal,
   buttonProps,
+  clampSidebarWidth,
   followAfterScroll,
   inspectorPhase,
   isAtBottom,
   listNavIndex,
   onActivateKey,
   optionId,
+  sidebarKeyWidth,
   tabNavIndex,
   uniqueKeys,
 } from '../src/webview/a11y';
@@ -256,4 +260,30 @@ test('inspector: not found when the host answers without details or never answer
   assert.equal(inspectorPhase(null, 8000), 'missing', 'no reply (e.g. a reference the host rejects)');
   assert.equal(inspectorPhase({ detail: null }, 0), 'missing', 'the host answered: no such agent');
   assert.equal(inspectorPhase({ detail: { label: 'a' } }, 60_000), 'ready', 'a late reply still shows');
+});
+
+// ---------------------------------------------------------------- resizable sidebar
+
+test('sidebar: width is clamped to the minimum, the maximum, and the room the main area needs', () => {
+  assert.equal(clampSidebarWidth(320.4, 1600), 320);
+  assert.equal(clampSidebarWidth(50, 1600), SIDEBAR_MIN);
+  assert.equal(clampSidebarWidth(5000, 1600), SIDEBAR_MAX);
+  // 900 px window: at most 900 - 360 = 540 px.
+  assert.equal(clampSidebarWidth(700, 900), 540);
+  // A window too small for both still keeps the minimum sidebar width.
+  assert.equal(clampSidebarWidth(400, 300), SIDEBAR_MIN);
+  assert.equal(clampSidebarWidth(Infinity, 1600), SIDEBAR_MAX);
+  assert.equal(clampSidebarWidth(NaN, 1600), SIDEBAR_MIN);
+});
+
+test('sidebar: separator keys move by 16 px (64 with Shift), Home/End jump to the limits, other keys do nothing', () => {
+  assert.equal(sidebarKeyWidth('ArrowRight', false, 300, 1600), 316);
+  assert.equal(sidebarKeyWidth('ArrowLeft', false, 300, 1600), 284);
+  assert.equal(sidebarKeyWidth('ArrowRight', true, 300, 1600), 364);
+  assert.equal(sidebarKeyWidth('ArrowLeft', true, 230, 1600), SIDEBAR_MIN);
+  assert.equal(sidebarKeyWidth('Home', false, 300, 1600), SIDEBAR_MIN);
+  assert.equal(sidebarKeyWidth('End', false, 300, 1600), SIDEBAR_MAX);
+  assert.equal(sidebarKeyWidth('End', false, 300, 800), 440);
+  assert.equal(sidebarKeyWidth('Enter', false, 300, 1600), null);
+  assert.equal(sidebarKeyWidth('ArrowUp', false, 300, 1600), null);
 });

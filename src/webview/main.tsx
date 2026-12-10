@@ -17,7 +17,7 @@ import type {
 } from '../shared/protocol';
 import { runAgentRef, sameRef } from '../shared/protocol';
 import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
-import { inspectorPhase } from './a11y';
+import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
@@ -26,7 +26,7 @@ import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
 import { SessionsOverview } from './components/Sessions';
-import { SidebarHead } from './components/Sidebar';
+import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
 import { TaskPanel, type TaskOutput } from './components/TaskPanel';
 import { loadUiState, post, saveUiState, type UiState } from './vscode';
@@ -49,6 +49,7 @@ function App() {
   const [projectScope, setProjectScope] = useState(false);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
+  const appRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now());
   const [skew, setSkew] = useState(0);
 
@@ -231,10 +232,15 @@ function App() {
 
   return (
     <ShowCost.Provider value={showCost}>
-      <div class={`app section-${ui.section} ${inspectingRun ? 'inspecting' : ''}`}>
+      <div
+        ref={appRef}
+        class={`app section-${ui.section} ${inspectingRun ? 'inspecting' : ''}`}
+        style={ui.sidebarWidth ? { '--sidebar-w': `${clampSidebarWidth(ui.sidebarWidth, window.innerWidth)}px` } : undefined}
+      >
         <aside class="sidebar" aria-label="Workflow Lens">
           <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} />
           {list}
+          <SidebarResizer appRef={appRef} width={ui.sidebarWidth} onWidth={(w) => setUi({ sidebarWidth: w })} />
         </aside>
         <main class="main">{main}</main>
       </div>
