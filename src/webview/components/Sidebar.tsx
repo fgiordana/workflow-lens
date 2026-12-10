@@ -16,12 +16,14 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['sessions', 'Sessions', 'comment-discussion'],
   ['spend', 'Spend', 'graph'],
   ['health', 'Health', 'pulse'],
+  ['context', 'Context', 'book'],
   ['code', 'Code', 'git-pull-request'],
 ];
 const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions', health: ' kinds of problems', code: ' pull requests' };
 /** The tooltip of a section tab: its total and its badge's meaning. */
 function sectionTitle(id: Section, label: string, total: number, running: number): string {
   if (id === 'spend') return 'Spend: estimated cost across all projects, and budgets';
+  if (id === 'context') return 'Context: CLAUDE.md files, memory and effective settings';
   if (id === 'sessions') return `${label}: ${total}${TOTAL_SUFFIX[id]} in all projects (${running} waiting for you)`;
   if (id === 'health') return `${label}: ${total}${TOTAL_SUFFIX[id]} (${running} problems in the last 24 hours)`;
   return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' || id === 'code' ? '' : ` (${running} running)`}`;

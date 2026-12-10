@@ -36,6 +36,7 @@ import { RunPanel } from './components/RunPanel';
 import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
 import { HealthList, HealthMain, healthUi } from './components/Health';
 import { healthBadgeCount, type HealthView } from '../shared/health';
+import { ContextList, ContextMain } from './components/Context';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
@@ -235,6 +236,7 @@ function App() {
     sessions: liveView?.waitingCount ?? 0,
     spend: 0,
     health: healthBadgeCount(health),
+    context: 0,
     code: 0,
   };
   const total: Record<Section, number> = {
@@ -246,6 +248,7 @@ function App() {
     sessions: liveView?.live.length ?? 0,
     spend: 0,
     health: health?.totals.groups ?? 0,
+    context: 0,
     code: codeTotal(code),
   };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
@@ -378,6 +381,9 @@ function App() {
   } else if (ui.section === 'health') {
     list = <HealthList view={health} ui={ui} onUi={setUi} now={clock} />;
     main = <HealthMain view={health} ui={ui} onUi={setUi} now={clock} />;
+  } else if (ui.section === 'context') {
+    list = <ContextList ui={ui} onUi={setUi} />;
+    main = <ContextMain ui={ui} onUi={setUi} />;
   } else if (ui.section === 'code') {
     list = <CodeList ui={ui} onUi={setUi} now={clock} />;
     main = (
