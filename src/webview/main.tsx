@@ -12,11 +12,14 @@ import type {
   RunView,
   Section,
   SessionView,
+  SkillDefinition,
+  SkillRef,
   StandaloneAgentView,
   TaskRef,
 } from '../shared/protocol';
 import { runAgentRef, sameRef } from '../shared/protocol';
 import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
+import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
 import { Empty } from './components/common';
@@ -25,6 +28,7 @@ import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from
 import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
+import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
@@ -47,6 +51,7 @@ function App() {
   const [runOutput, setRunOutput] = useState<RunOutput | null>(null);
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
   const [projectScope, setProjectScope] = useState(false);
+  const [skills, setSkills] = useState<SkillDefinition[]>([]);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const appRef = useRef<HTMLDivElement>(null);
@@ -84,9 +89,13 @@ function App() {
       } else if (m.type === 'definitions') {
         setDefs(Array.isArray(m.defs) ? m.defs : []);
         setProjectScope(!!m.projectScope);
+      } else if (m.type === 'skills') {
+        setSkills(Array.isArray(m.skills) ? m.skills : []);
+        setProjectScope(!!m.projectScope);
       } else if (m.type === 'select') {
-        const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : m.def ? 'defs' : 'runs');
+        const section: Section = m.section ?? (m.task ? 'tasks' : m.ref ? 'agents' : m.def ? 'defs' : m.skill ? 'skills' : 'runs');
         if (section === 'defs') setUi({ section, def: m.def ?? null });
+        else if (section === 'skills') setUi({ section, skill: m.skill ?? null });
         else if (section === 'tasks') setUi({ section, ...(m.task ? { task: m.task } : {}) });
         else if (section === 'agents') setUi({ section, ...(m.ref ? { agentRef: m.ref } : {}) });
         else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline' });
@@ -128,14 +137,18 @@ function App() {
       else if (ui.section === 'agents' && ui.agentRef) setUi({ agentRef: null });
       else if (ui.section === 'tasks' && ui.task) setUi({ task: null });
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
+      else if (ui.section === 'skills' && ui.skill) setUi({ skill: null });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
   const defsU = useMemo(() => withUsage(defs, usage), [defs, usage]);
+  // Skill usage too: from the skill loads of the sessions and agents in `state`.
+  const sUsage = useMemo(() => skillUsage(runs ?? [], agents, sessions, knownSkillNames(skills)), [runs, agents, sessions, skills]);
+  const skillsU = useMemo(() => withSkillUsage(skills, sUsage), [skills, sUsage]);
 
   if (!runs) return <Empty icon="loading~spin" title="Loading…" />;
 
@@ -147,8 +160,10 @@ function App() {
     tasks: tasks.filter((t) => t.status === 'running').length,
     agents: agents.filter((a) => a.status === 'running').length,
     defs: 0,
+    skills: 0,
   };
-  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length };
+  const total: Record<Section, number> = { runs: runs.length, tasks: tasks.length, agents: agents.length, defs: defs.length, skills: skills.length };
+  const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
   const showType = (type: string) => {
     const def = defForType(defs, type);
     if (def) setUi({ section: 'defs', def });
@@ -163,12 +178,30 @@ function App() {
       onClose={onClose}
       full={full}
       onAgentType={defForType(defs, shown?.detail?.agentType) ? showType : undefined}
+      skills={skills}
+      onSkill={showSkill}
     />
   );
 
   let list;
   let main;
-  if (ui.section === 'defs') {
+  if (ui.section === 'skills') {
+    const skill = findSkill(skillsU, ui.skill);
+    list = <SkillList skills={skillsU} ui={ui} onUi={setUi} onSelect={(r) => setUi({ skill: r })} />;
+    main = skill ? (
+      <SkillPanel
+        skill={skill}
+        skills={skillsU}
+        now={clock}
+        onSelect={(r) => setUi({ skill: r })}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+        onBack={() => setUi({ skill: null })}
+      />
+    ) : (
+      <SkillsOverview skills={skillsU} projectScope={projectScope} onSelect={(r) => setUi({ skill: r })} />
+    );
+  } else if (ui.section === 'defs') {
     const def = findDef(defsU, ui.def);
     list = <DefinitionList defs={defsU} ui={ui} onUi={setUi} onSelect={(r) => setUi({ def: r })} />;
     main = def ? (
@@ -220,6 +253,8 @@ function App() {
           onUi={setUi}
           onSelectAgent={(key) => setUi({ runId: run.runId, agentKey: key })}
           output={runOutput?.runId === run.runId ? runOutput : null}
+          skills={skills}
+          onSkill={showSkill}
         />
         {inspectingRun && inspector(false, () => setUi({ agentKey: null }))}
       </>

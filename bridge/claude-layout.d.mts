@@ -23,6 +23,11 @@ export function projectSettingsPath(root: string): string;
 export function localSettingsPath(root: string): string;
 export function userAgentsDir(configDir: string): string;
 export function projectAgentsDir(root: string): string;
+export function userSkillsDir(configDir: string): string;
+export function projectSkillsDir(root: string): string;
+export function pluginSkillsDir(pluginRoot: string): string;
+export const SKILL_FILE: 'SKILL.md';
+export function skillFileOf(skillDir: string): string;
 
 export function sessionTranscript(projectDir: string, sessionId: string): string;
 export function sessionDirOf(projectDir: string, sessionId: string): string;

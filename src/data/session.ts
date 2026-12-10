@@ -9,6 +9,7 @@ import { agentIdOfFile, agentMetaPath, agentTranscript, sessionAgentsDir } from 
 import { AgentAccumulator } from './agent';
 import { CostAccumulator, toUsageRecord } from './cost';
 import { applyListingDelta, newListing, type AgentListing } from './definitions';
+import { SkillTracker, applySkillListing, newSkillListing, type SkillListing } from './skills';
 import { TrackedTail, UNUSED_LINE_PREFIXES, type ReadBudget } from './jsonl';
 import { BackgroundTaskTracker, checkTaskOutputPath } from './tasks';
 
@@ -33,6 +34,13 @@ export const SESSION_PREFILTER = [
   'local_workflow', // Workflow launch
   'ai-title', // conversation title
   'agent_listing_delta', // the agent types Claude Code offered (subagent definitions)
+  'skill_listing', // the skills Claude Code offered
+  '"name":"Skill","input":', // Claude activating a skill
+  '"commandName"', // its result
+  '"sourceToolUseID"', // the skill body it loaded
+  '"content":"<command-', // a /command the user typed (or a skill attached to the prompt)
+  '"text":"<command-', // (the same after a local-command caveat)
+  '"isMeta":true', // the skill body a command loaded
 ];
 
 /** Agent metadata files are a few hundred bytes; anything much larger is not one. */
@@ -84,8 +92,12 @@ export class SessionRecord {
   title?: string;
   /** Agent types Claude Code offered in this session (cumulative agent_listing_delta state). */
   listing?: AgentListing;
+  /** Skills Claude Code offered in this session (cumulative skill_listing state). */
+  skillListing?: SkillListing;
+  /** Skills the main conversation loaded. */
+  readonly skills = new SkillTracker();
   lastAt?: number;
-  private model?: string;
+  private _model?: string;
   private subagentsMtime = -1;
 
   constructor(
@@ -97,6 +109,11 @@ export class SessionRecord {
   ) {
     this.tail = new TrackedTail(file, { prefilter: SESSION_PREFILTER, skipPrefixes: UNUSED_LINE_PREFIXES });
     this.mainCost = new CostAccumulator(prices);
+  }
+
+  /** The main conversation's latest model. */
+  get model(): string | undefined {
+    return this._model;
   }
 
   /** <project>/<sessionId>/ */
@@ -171,11 +188,15 @@ export class SessionRecord {
       this.listing ??= newListing();
       return applyListingDelta(this.listing, e.attachment, isFinite(at) ? at : undefined);
     }
-    let changed = false;
+    if (e.type === 'attachment' && e.isSidechain !== true && e.attachment?.type === 'skill_listing') {
+      this.skillListing ??= newSkillListing();
+      return applySkillListing(this.skillListing, e.attachment, isFinite(at) ? at : undefined);
+    }
+    let changed = e.isSidechain !== true && this.skills.ingest(e);
     const msg = e.message;
     if (e.type === 'assistant' && e.isSidechain !== true && msg && typeof msg === 'object') {
-      const model = typeof msg.model === 'string' && msg.model && !msg.model.startsWith('<') ? msg.model : this.model;
-      if (model) this.model = model;
+      const model = typeof msg.model === 'string' && msg.model && !msg.model.startsWith('<') ? msg.model : this._model;
+      if (model) this._model = model;
       if (msg.usage && typeof msg.usage === 'object') {
         this.mainCost.add(typeof msg.id === 'string' ? msg.id : undefined, toUsageRecord(typeof msg.model === 'string' && msg.model ? msg.model : model, msg.usage));
         changed = true;
