@@ -41,6 +41,8 @@ export interface UiState {
   /** Spend section: the range in days, and the chart shown as a table. */
   spendRange?: 7 | 30 | 90;
   spendTable?: boolean;
+  /** Context section: folder, tab and selection (checked again when read). */
+  context?: import('./components/Context').ContextUi;
   /** Workflows section: the run list or the Library, and the Library's selected workflow name. */
   runsView?: 'runs' | 'library';
   libraryName?: string | null;
@@ -50,7 +52,7 @@ export interface UiState {
   code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'code'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'context', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {

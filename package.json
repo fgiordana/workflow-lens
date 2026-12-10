@@ -258,6 +258,12 @@
         "icon": "$(graph)"
       },
       {
+        "command": "workflowLens.showContext",
+        "title": "Show Claude Context (CLAUDE.md, Memory, Settings)",
+        "category": "Workflow Lens",
+        "icon": "$(book)"
+      },
+      {
         "command": "workflowLens.stopTask",
         "title": "Stop Background Task…",
         "category": "Workflow Lens",
