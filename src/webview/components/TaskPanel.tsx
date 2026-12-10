@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BackgroundTaskView, SessionView } from '../../shared/protocol';
 import { fmtBytes, fmtClock, fmtDuration } from '../../shared/format';
+import { useFollow } from '../hooks';
 import { post } from '../vscode';
 import { Empty, Icon, Stat, TASK_STATUS, TaskPill } from './common';
 import { sessionName } from './Sidebar';
@@ -68,18 +68,19 @@ export function TaskPanel({ task: t, output, session, now }: { task: BackgroundT
             <pre>{t.lastEvent}</pre>
           </>
         )}
-        <Output output={output && output.sessionId === t.sessionId && output.taskId === t.id ? output : null} running={t.status === 'running'} />
+        <Output
+          key={`${t.sessionId}/${t.id}`}
+          output={output && output.sessionId === t.sessionId && output.taskId === t.id ? output : null}
+          running={t.status === 'running'}
+        />
       </div>
     </section>
   );
 }
 
 function Output({ output, running }: { output: TaskOutput | null; running: boolean }) {
-  const [follow, setFollow] = useState(true);
-  const ref = useRef<HTMLPreElement>(null);
-  useEffect(() => {
-    if (follow && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-  }, [output?.text, follow]);
+  // The text is a tail of the file: follow its size, which changes even when the tail looks the same.
+  const { ref, follow, setFollow, onScroll, onWheel } = useFollow<HTMLPreElement>(output ? `${output.size}:${output.text.length}` : '');
   if (!output) return <Empty icon="loading~spin" title="Loading output…" />;
   if (output.error) return <Empty icon="output" title="No output">{output.error}</Empty>;
   return (
@@ -94,7 +95,7 @@ function Output({ output, running }: { output: TaskOutput | null; running: boole
           </label>
         )}
       </div>
-      <pre class="output" ref={ref} onWheel={(e) => e.deltaY < 0 && setFollow(false)}>
+      <pre class="output" ref={ref} tabIndex={0} aria-label="Task output" onScroll={onScroll} onWheel={onWheel}>
         {output.text || '(empty)'}
       </pre>
     </>

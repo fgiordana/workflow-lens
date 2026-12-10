@@ -1,12 +1,15 @@
 import type { AgentRef, SessionView, StandaloneAgentView } from '../../shared/protocol';
 import { fmtDuration, fmtTokens } from '../../shared/format';
+import { optionId } from '../a11y';
+import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
-import { AGENT_STATUS } from './common';
+import { AGENT_STATUS, Dot } from './common';
 import { CostBadge } from './Cost';
-import { ListControls, SessionHead, bySession } from './Sidebar';
+import { ListControls, ListGroup, SessionHead, bySession } from './Sidebar';
 
 const isRunning = (a: StandaloneAgentView): boolean => a.status === 'running' || (a.children ?? []).some((c) => isRunning(c as StandaloneAgentView));
 export const sameAgent = (a: StandaloneAgentView, r?: AgentRef | null) => !!r && r.scope === 'session' && r.sessionId === a.sessionId && r.agentId === a.agentId;
+const agentKey = (a: { sessionId: string; agentId: string }) => `${a.sessionId}/${a.agentId}`;
 
 const flatten = (list: StandaloneAgentView[], depth = 0): Array<{ agent: StandaloneAgentView; depth: number }> =>
   list.flatMap((agent) => [{ agent, depth }, ...flatten((agent.children ?? []) as StandaloneAgentView[], depth + 1)]);
@@ -31,31 +34,33 @@ export function AgentList(props: {
   const running = agents.filter(isRunning).length;
   const counts = { active: running, finished: agents.length - running, all: agents.length };
   const select = (a: StandaloneAgentView) => props.onSelect({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId });
-  const flat = flatten(shown);
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const i = flat.findIndex((x) => sameAgent(x.agent, ui.agentRef));
-    const next = flat[Math.max(0, Math.min(flat.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) select(next.agent);
-  };
-  const cards = (list: StandaloneAgentView[]) =>
-    flatten(list).map(({ agent, depth }) => <AgentCard agent={agent} depth={depth} now={now} selected={sameAgent(agent, ui.agentRef)} onClick={() => select(agent)} />);
   const groups = bySession(shown, props.sessions);
+  // Keyboard order is the visual order: session groups, then each agent followed by its children.
+  const flat = groups ? groups.flatMap((g) => flatten(g.items)) : flatten(shown);
+  const active = ui.agentRef?.scope === 'session' ? agentKey(ui.agentRef) : undefined;
+  const listbox = useListbox({ prefix: 'agent', label: 'Agents', keys: flat.map((x) => agentKey(x.agent)), active, onSelect: (i) => select(flat[i].agent) });
+  const cards = (list: StandaloneAgentView[]) =>
+    flatten(list).map(({ agent, depth }) => (
+      <AgentCard key={agentKey(agent)} agent={agent} depth={depth} now={now} selected={sameAgent(agent, ui.agentRef)} onClick={() => select(agent)} />
+    ));
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter agents" onUi={props.onUi} />
-      <div class="run-list" tabIndex={0} onKeyDown={onKey} role="listbox">
-        {groups
-          ? groups.map((g) => (
-              <>
-                <SessionHead session={g.session} sessionId={g.sessionId} />
-                {cards(g.items)}
-              </>
-            ))
-          : cards(shown)}
-        {!shown.length && <div class="muted pad">{agents.length ? 'No agents match.' : 'No agents outside workflows yet.'}</div>}
-      </div>
+      {shown.length ? (
+        <div class="run-list" {...listbox}>
+          {groups
+            ? groups.map((g) => (
+                <ListGroup key={g.sessionId} id={optionId('agent-group', g.sessionId)} head={(id) => <SessionHead id={id} session={g.session} sessionId={g.sessionId} />}>
+                  {cards(g.items)}
+                </ListGroup>
+              ))
+            : cards(shown)}
+        </div>
+      ) : (
+        <div class="run-list">
+          <div class="muted pad">{agents.length ? 'No agents match.' : 'No agents outside workflows yet.'}</div>
+        </div>
+      )}
     </>
   );
 }
@@ -66,6 +71,7 @@ function AgentCard({ agent: a, depth, now, selected, onClick }: { agent: Standal
   const elapsed = a.startedAt && end ? fmtDuration(end - a.startedAt) : '';
   return (
     <div
+      id={optionId('agent', agentKey(a))}
       class={`run-card ${selected ? 'selected' : ''} ${depth ? 'nested' : ''}`}
       style={depth ? { marginLeft: `${Math.min(depth, 4) * 14}px` } : undefined}
       onClick={onClick}
@@ -74,7 +80,7 @@ function AgentCard({ agent: a, depth, now, selected, onClick }: { agent: Standal
       title={`${a.label}\n${a.agentType}${a.background ? ' · background' : ''}${a.lastAction ? `\nLast: ${a.lastAction}` : ''}`}
     >
       <div class="run-card-top">
-        <span class={`dot tone-${s.tone} ${a.status === 'running' ? 'pulse' : ''}`} title={s.label} />
+        <Dot class={`tone-${s.tone} ${a.status === 'running' ? 'pulse' : ''}`} title={s.label} decorative />
         <span class="run-card-name">{a.label}</span>
         <span class="run-card-time">{elapsed}</span>
       </div>

@@ -1,11 +1,14 @@
 import type { BackgroundTaskView, SessionView, TaskRef } from '../../shared/protocol';
 import { fmtDuration } from '../../shared/format';
+import { optionId } from '../a11y';
+import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
-import { TASK_STATUS } from './common';
-import { ListControls, SessionHead, bySession } from './Sidebar';
+import { Dot, TASK_STATUS } from './common';
+import { ListControls, ListGroup, SessionHead, bySession } from './Sidebar';
 
 export const taskTitle = (t: BackgroundTaskView) => t.description || t.command?.split('\n')[0].slice(0, 160) || t.id;
 export const sameTask = (t: BackgroundTaskView, r?: TaskRef | null) => !!r && t.sessionId === r.sessionId && t.id === r.taskId;
+const taskKey = (sessionId: string, taskId: string) => `${sessionId}/${taskId}`;
 
 export function taskElapsed(t: BackgroundTaskView, now: number): string {
   const end = t.endedAt ?? (t.status === 'running' ? now : t.lastActivity);
@@ -34,29 +37,35 @@ export function TaskList(props: {
   const running = tasks.filter((t) => t.status === 'running').length;
   const counts = { active: running, finished: tasks.length - running, all: tasks.length };
   const select = (t: BackgroundTaskView) => props.onSelect({ sessionId: t.sessionId, taskId: t.id });
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
-    const i = shown.findIndex((t) => sameTask(t, ui.task));
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (next) select(next);
-  };
-  const card = (t: BackgroundTaskView) => <TaskCard task={t} now={now} selected={sameTask(t, ui.task)} onClick={() => select(t)} />;
   const groups = bySession(shown, props.sessions);
+  // Keyboard order is the visual order (grouped by session when there are several).
+  const ordered = groups ? groups.flatMap((g) => g.items) : shown;
+  const listbox = useListbox({
+    prefix: 'task',
+    label: 'Background tasks',
+    keys: ordered.map((t) => taskKey(t.sessionId, t.id)),
+    active: ui.task ? taskKey(ui.task.sessionId, ui.task.taskId) : undefined,
+    onSelect: (i) => select(ordered[i]),
+  });
+  const card = (t: BackgroundTaskView) => <TaskCard key={taskKey(t.sessionId, t.id)} task={t} now={now} selected={sameTask(t, ui.task)} onClick={() => select(t)} />;
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter tasks" onUi={props.onUi} />
-      <div class="run-list" tabIndex={0} onKeyDown={onKey} role="listbox">
-        {groups
-          ? groups.map((g) => (
-              <>
-                <SessionHead session={g.session} sessionId={g.sessionId} />
-                {g.items.map(card)}
-              </>
-            ))
-          : shown.map(card)}
-        {!shown.length && <div class="muted pad">{tasks.length ? 'No tasks match.' : 'No background tasks yet.'}</div>}
-      </div>
+      {shown.length ? (
+        <div class="run-list" {...listbox}>
+          {groups
+            ? groups.map((g) => (
+                <ListGroup key={g.sessionId} id={optionId('task-group', g.sessionId)} head={(id) => <SessionHead id={id} session={g.session} sessionId={g.sessionId} />}>
+                  {g.items.map(card)}
+                </ListGroup>
+              ))
+            : shown.map(card)}
+        </div>
+      ) : (
+        <div class="run-list">
+          <div class="muted pad">{tasks.length ? 'No tasks match.' : 'No background tasks yet.'}</div>
+        </div>
+      )}
     </>
   );
 }
@@ -64,9 +73,16 @@ export function TaskList(props: {
 function TaskCard({ task: t, now, selected, onClick }: { task: BackgroundTaskView; now: number; selected: boolean; onClick: () => void }) {
   const s = TASK_STATUS[t.status];
   return (
-    <div class={`run-card ${selected ? 'selected' : ''}`} onClick={onClick} role="option" aria-selected={selected} title={t.command ?? t.summary ?? t.id}>
+    <div
+      id={optionId('task', taskKey(t.sessionId, t.id))}
+      class={`run-card ${selected ? 'selected' : ''}`}
+      onClick={onClick}
+      role="option"
+      aria-selected={selected}
+      title={t.command ?? t.summary ?? t.id}
+    >
       <div class="run-card-top">
-        <span class={`dot tone-${s.tone} ${t.status === 'running' ? 'pulse' : ''}`} title={s.label} />
+        <Dot class={`tone-${s.tone} ${t.status === 'running' ? 'pulse' : ''}`} title={s.label} decorative />
         <span class="run-card-name">{taskTitle(t)}</span>
         <span class="run-card-time">{taskElapsed(t, now)}</span>
       </div>

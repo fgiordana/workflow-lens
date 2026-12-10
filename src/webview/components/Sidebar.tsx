@@ -1,8 +1,9 @@
 import type { ComponentChildren } from 'preact';
 import type { Section, SessionView } from '../../shared/protocol';
+import { onTablistKey } from '../hooks';
 import type { UiState } from '../vscode';
 import { CostBadge } from './Cost';
-import { Icon } from './common';
+import { Dot, Icon } from './common';
 
 const SECTIONS: Array<[Section, string, string]> = [
   ['runs', 'Workflows', 'type-hierarchy'],
@@ -19,7 +20,7 @@ export function SidebarHead(props: { section: Section; running: Record<Section, 
         <Icon name="type-hierarchy" class="brand-icon" />
         <span>Workflow Lens</span>
       </div>
-      <div class="sections" role="tablist" aria-label="Section">
+      <div class="sections" role="tablist" aria-label="Section" onKeyDown={onTablistKey}>
         {SECTIONS.map(([id, label, icon]) => (
           <button
             role="tab"
@@ -43,7 +44,7 @@ export function ListControls(props: { ui: UiState; counts: { active: number; fin
   const { ui, counts } = props;
   return (
     <>
-      <div class="segmented" role="tablist">
+      <div class="segmented" role="tablist" aria-label="Show" onKeyDown={onTablistKey}>
         {(['active', 'finished', 'all'] as const).map((f) => (
           <button role="tab" aria-selected={ui.filter === f} class={ui.filter === f ? 'on' : ''} onClick={() => props.onUi({ filter: f })}>
             {f[0].toUpperCase() + f.slice(1)} <span class="count">{counts[f]}</span>
@@ -52,7 +53,7 @@ export function ListControls(props: { ui: UiState; counts: { active: number; fin
       </div>
       <label class="search">
         <Icon name="search" />
-        <input placeholder={props.placeholder} value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
+        <input placeholder={props.placeholder} aria-label={props.placeholder} value={ui.search} onInput={(e) => props.onUi({ search: (e.target as HTMLInputElement).value })} />
       </label>
     </>
   );
@@ -60,11 +61,22 @@ export function ListControls(props: { ui: UiState; counts: { active: number; fin
 
 export const sessionName = (s: Pick<SessionView, 'title' | 'sessionId'> | undefined, sessionId: string) => s?.title || `Session ${sessionId.slice(0, 8)}`;
 
-/** A session heading in a grouped list. */
-export function SessionHead({ session, sessionId, children }: { session?: SessionView; sessionId: string; children?: ComponentChildren }) {
+/** A group of options in a listbox, labelled by its heading: `head(id)` renders it with that id (and role="presentation"). */
+export function ListGroup({ id, head, children }: { id: string; head: (id: string) => ComponentChildren; children?: ComponentChildren }) {
   return (
-    <div class="group-head" title={`Session ${sessionId}${session?.live ? ' (live)' : ''}`}>
-      <span class={`dot ${session?.live ? 'tone-ok' : 'tone-muted'}`} />
+    <div role="group" aria-labelledby={id}>
+      {head(id)}
+      {children}
+    </div>
+  );
+}
+
+/** A session heading in a grouped list. */
+export function SessionHead({ session, sessionId, id, children }: { session?: SessionView; sessionId: string; id?: string; children?: ComponentChildren }) {
+  const live = !!session?.live;
+  return (
+    <div class="group-head" id={id} role={id ? 'presentation' : undefined} title={`Session ${sessionId}${live ? ' (live)' : ''}`}>
+      <Dot class={live ? 'tone-ok' : 'tone-muted'} title={live ? 'Live session' : 'Session not running'} />
       <span class="ellipsis">{sessionName(session, sessionId)}</span>
       <span class="grow" />
       {children}

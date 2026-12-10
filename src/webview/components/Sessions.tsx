@@ -1,6 +1,6 @@
 import type { SessionView } from '../../shared/protocol';
 import { fmtAgo, fmtCost } from '../../shared/format';
-import { Empty, Icon } from './common';
+import { Dot, Empty, Icon } from './common';
 import { costTitle, useShowCost } from './Cost';
 import { sessionName } from './Sidebar';
 
@@ -36,9 +36,9 @@ export function SessionsOverview({ sessions, now, hint }: { sessions: SessionVie
             </thead>
             <tbody>
               {shown.map((s) => (
-                <tr title={`Session ${s.sessionId} · ${s.project}`}>
+                <tr key={s.sessionId} title={`Session ${s.sessionId} · ${s.project}`}>
                   <td class="ellipsis">
-                    <span class={`dot inline ${s.live ? 'tone-ok' : 'tone-muted'}`} title={s.live ? 'live' : 'not running'} /> {sessionName(s, s.sessionId)}
+                    <Dot class={`inline ${s.live ? 'tone-ok' : 'tone-muted'}`} title={s.live ? 'Live session' : 'Session not running'} /> {sessionName(s, s.sessionId)}
                     {s.loading && <Icon name="loading~spin" class="muted" title="Still reading the transcript; totals are partial" />}
                   </td>
                   <td class="num">{s.runIds.length || '–'}</td>
