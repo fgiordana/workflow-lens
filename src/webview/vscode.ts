@@ -1,5 +1,6 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
 import type { HealthUi } from '../shared/health';
+import type { CodeUi } from '../shared/code';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -43,9 +44,11 @@ export interface UiState {
   spendTable?: boolean;
   /** Health section: tab, scope and selections (validated with healthUiOf when read). */
   health?: HealthUi;
+  /** Code section: the tab and what is selected in it. */
+  code?: CodeUi;
 }
 
-const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health'];
+const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'code'];
 
 export const loadUiState = (): UiState => {
   const s: UiState = {
@@ -59,6 +62,7 @@ export const loadUiState = (): UiState => {
   if (!SECTIONS.includes(s.section)) s.section = 'runs';
   if (typeof s.sidebarWidth !== 'number' || !Number.isFinite(s.sidebarWidth) || s.sidebarWidth <= 0) delete s.sidebarWidth;
   if (s.spendRange !== 7 && s.spendRange !== 30 && s.spendRange !== 90) delete s.spendRange;
+  if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
   return s;
 };
 export const saveUiState = (s: UiState) => api.setState(s);
