@@ -12,6 +12,7 @@
 //     settings.json                               user settings
 //     agents/<name>.md                            user subagents
 //     skills/<name>/SKILL.md                      user skills (the folder may hold scripts/, references/, …)
+//     workflows/<name>.js                         user (saved) workflows, run by name
 //     sessions/<pid>.json                         one per running Claude Code process
 //     projects/<slug>/                            one per project folder (see projectSlug)
 //       <session>.jsonl                           the session's main transcript
@@ -21,6 +22,7 @@
 //       <session>/workflows/scripts/<name>-<runId>.js   the run's script
 //   <project>/.claude/settings.json, settings.local.json, agents/   project settings and subagents
 //   <project>/.claude/skills/<name>/SKILL.md      project skills
+//   <project>/.claude/workflows/<name>.js         project (saved) workflows
 //   <plugin root>/agents/, skills/<name>/SKILL.md  a plugin's subagents and skills
 //   …/<session>/tasks/<taskId>.output             a background task's output (path recorded in the transcript)
 import * as fs from 'node:fs';
@@ -81,6 +83,12 @@ export const pluginSkillsDir = (pluginRoot) => path.join(pluginRoot, 'skills');
 export const SKILL_FILE = 'SKILL.md';
 /** <skill folder>/SKILL.md */
 export const skillFileOf = (skillDir) => path.join(skillDir, SKILL_FILE);
+/** Saved workflows of the user: <configDir>/workflows/<name>.js (Claude Code lists them as "user workflows"). */
+export const userWorkflowsDir = (configDir) => path.join(configDir, 'workflows');
+/** Saved workflows of a project: <project>/.claude/workflows/<name>.js (the Workflow tool runs them by name). */
+export const projectWorkflowsDir = (root) => path.join(root, '.claude', 'workflows');
+/** File names of saved workflows (the name Claude Code runs them by is the part before .js). */
+export const SAVED_WORKFLOW_FILE_RE = /^[A-Za-z0-9_.-]{1,128}\.js$/;
 
 // ------------------------------------------------------------------ sessions
 
@@ -121,6 +129,12 @@ export const scriptsDirOf = (sessionDir) => path.join(sessionDir, 'workflows', '
 export const isRunScript = (name, runId) => typeof name === 'string' && name.endsWith(`-${runId}.js`) && SCRIPT_NAME_RE.test(name);
 /** The workflow name part of a run script's file name. */
 export const scriptBaseName = (name, runId) => name.slice(0, -(runId.length + 4));
+/** The workflow name and run id in a run script's file name (<name>-<runId>.js), else undefined. */
+export function parseRunScriptName(name) {
+  if (typeof name !== 'string' || !SCRIPT_NAME_RE.test(name)) return undefined;
+  const m = /^(.+)-(wf_[a-z0-9-]{6,40})\.js$/.exec(name);
+  return m && RUN_ID_RE.test(m[2]) ? { name: m[1], runId: m[2] } : undefined;
+}
 
 const listDir = (d) => {
   try {

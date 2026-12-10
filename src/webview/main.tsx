@@ -21,6 +21,7 @@ import type {
 import type { SessionsView } from '../shared/sessions';
 import type { SpendView } from '../shared/spend';
 import { runAgentRef, sameRef } from '../shared/protocol';
+import { findGroup, type LibraryView } from '../shared/library';
 import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
@@ -41,6 +42,8 @@ import { TaskList } from './components/TaskList';
 import { TaskPanel, type TaskEvents, type TaskOutput, type TaskOutputFull } from './components/TaskPanel';
 import { LiveSessionList, LiveSessionPanel, LiveSessionsOverview, findLiveSession } from './components/LiveSessions';
 import { SpendPanel, SpendSide } from './components/Spend';
+import { CompareView } from './components/CompareView';
+import { LibraryList, LibraryOverview, LibraryPanel, RunsViewTabs } from './components/Library';
 import { loadUiState, post, saveUiState, type UiState } from './vscode';
 import './styles.css';
 
@@ -66,6 +69,7 @@ function App() {
   const [projectScope, setProjectScope] = useState(false);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
   const [health, setHealth] = useState<HealthView | null>(null);
+  const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const code = useCodeStore();
@@ -125,7 +129,7 @@ function App() {
         else if (section === 'skills') setUi({ section, skill: m.skill ?? null });
         else if (section === 'tasks') setUi({ section, ...(m.task ? { task: m.task } : {}) });
         else if (section === 'agents') setUi({ section, ...(m.ref ? { agentRef: m.ref } : {}) });
-        else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline' });
+        else if (m.runId) setUi({ section, runId: m.runId, agentKey: m.agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null });
         else setUi({ section });
       } else if (m.type === 'liveSessions') {
         setLiveView(m.view && Array.isArray(m.view.live) ? m.view : null);
@@ -133,6 +137,10 @@ function App() {
         setSpendView(m.view && Array.isArray(m.view.days) ? m.view : null);
       } else if (m.type === 'selectSession') {
         if (typeof m.sessionId === 'string') setUi({ section: 'sessions', liveSession: m.sessionId });
+      } else if (m.type === 'library') {
+        setLibrary(m.view && Array.isArray(m.view.groups) ? m.view : null);
+      } else if (m.type === 'compare') {
+        if (Array.isArray(m.runIds) && m.runIds.length === 2) setUi({ section: 'runs', runsView: 'runs', compare: [m.runIds[0], m.runIds[1]], agentKey: null });
       } else if (m.type === 'code') {
         receiveCode(m);
       }
@@ -181,10 +189,15 @@ function App() {
   const limit = reqLimit.key === wantedKey ? reqLimit.limit : 25;
   useEffect(() => post({ type: 'selectRequests', ref: wantRequests, limit }), [wantRequests ? wantedKey : '', limit]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The host scans workflow scripts only while the Library is shown.
+  const libraryShown = ui.section === 'runs' && ui.runsView === 'library';
+  useEffect(() => post({ type: 'libraryVisible', visible: libraryShown }), [libraryShown]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (ui.section === 'runs' && ui.agentKey) setUi({ agentKey: null });
+      if (ui.section === 'runs' && ui.compare && ui.runsView !== 'library') setUi({ compare: null });
+      else if (ui.section === 'runs' && ui.agentKey) setUi({ agentKey: null });
       else if (ui.section === 'agents' && ui.agentRef) setUi({ agentRef: null });
       else if (ui.section === 'tasks' && ui.task) setUi({ task: null });
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
@@ -198,7 +211,7 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.health, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.health, ui.compare, ui.runsView, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
@@ -254,6 +267,7 @@ function App() {
       onMoreRequests={() => setReqLimit({ key: wantedKey, limit: Math.min(400, limit + 25) })}
       skills={skills}
       onSkill={showSkill}
+      stopRequests={requests}
     />
   );
 
@@ -268,7 +282,7 @@ function App() {
         skills={skillsU}
         now={clock}
         onSelect={(r) => setUi({ skill: r })}
-        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
         onBack={() => setUi({ skill: null })}
       />
@@ -303,6 +317,7 @@ function App() {
         session={sessions.find((s) => s.sessionId === task.sessionId)}
         now={clock}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref, inspectorTab: 'activity' })}
+        requests={requests}
       />
     ) : tasks.length ? (
       <SessionsOverview sessions={sessions} now={clock} hint="Select a background task to see its command and output." />
@@ -334,7 +349,7 @@ function App() {
         agents={agents}
         tasks={tasks}
         onBack={() => setUi({ liveSession: null })}
-        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline' })}
+        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
         onTask={(task) => setUi({ section: 'tasks', task })}
       />
@@ -357,7 +372,7 @@ function App() {
         onUi={setUi}
         onSession={(id) => setUi({ section: 'sessions', liveSession: id })}
         knownRun={(id) => runs.some((r) => r.runId === id)}
-        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline' })}
+        onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
       />
     );
   } else if (ui.section === 'health') {
@@ -373,12 +388,64 @@ function App() {
         runs={runs}
         agents={agents}
         sessions={sessions}
-        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline' })}
+        onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
       />
     );
+  } else if (ui.runsView === 'library') {
+    // Block 5: the Library (saved workflows and run scripts by workflow name).
+    const group = findGroup(library, ui.libraryName);
+    list = (
+      <>
+        <RunsViewTabs view="library" onView={(v) => setUi({ runsView: v })} />
+        <LibraryList view={library} ui={ui} now={clock} onUi={setUi} onSelect={(name) => setUi({ libraryName: name })} />
+      </>
+    );
+    main = group ? (
+      <LibraryPanel
+        group={group}
+        requests={requests}
+        runs={runs}
+        now={clock}
+        onRun={(runId) => setUi({ runsView: 'runs', runId, agentKey: null, compare: null, tab: 'timeline' })}
+        onBack={() => setUi({ libraryName: null })}
+      />
+    ) : (
+      <LibraryOverview view={library} />
+    );
+  } else if (ui.compare && runs.some((r) => r.runId === ui.compare![0]) && runs.some((r) => r.runId === ui.compare![1])) {
+    // Block 5: two runs compared (Compare with…, or Ctrl/Cmd+click in the run list).
+    const [ida, idb] = ui.compare;
+    list = (
+      <>
+        <RunsViewTabs view="runs" onView={(v) => setUi({ runsView: v })} />
+        <RunList runs={runs} ui={{ ...ui, runId: ida }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null, compare: null })} compare={idb} onCompare={(id) => id !== ida && setUi({ compare: [ida, id] })} />
+      </>
+    );
+    main = (
+      <CompareView
+        a={runs.find((r) => r.runId === ida)!}
+        b={runs.find((r) => r.runId === idb)!}
+        now={clock}
+        onClose={() => setUi({ compare: null })}
+        onSwap={() => setUi({ compare: [idb, ida], runId: idb })}
+        onRun={(runId) => setUi({ runId, agentKey: null, compare: null, tab: 'timeline' })}
+      />
+    );
   } else {
-    list = <RunList runs={runs} ui={{ ...ui, runId: run?.runId }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null })} />;
+    list = (
+      <>
+        <RunsViewTabs view="runs" onView={(v) => setUi({ runsView: v })} />
+        <RunList
+          runs={runs}
+          ui={{ ...ui, runId: run?.runId }}
+          now={clock}
+          onUi={setUi}
+          onSelect={(id) => setUi({ runId: id, agentKey: null, compare: null })}
+          onCompare={(id) => run && id !== run.runId && setUi({ runId: run.runId, compare: [run.runId, id], agentKey: null })}
+        />
+      </>
+    );
     main = run ? (
       <>
         <RunPanel

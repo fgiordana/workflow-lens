@@ -570,3 +570,35 @@ body.vscode-high-contrast .spend-seg, body.vscode-high-contrast .budget-fill, bo
 .cleanup-table tbody tr { cursor: pointer; }
 .cleanup-table tbody tr:hover { background: var(--hover); }
 .cleanup-actions { margin-top: 12px; }
+
+/* Block 5: controlling work from the UI (Library, compare runs, Stop for tasks and agents) */
+.lib-switch { margin-top: 2px; }
+.lib-switch button .codicon { font-size: 13px !important; margin-right: 3px; }
+.lib-body { padding: 4px 22px 24px; }
+.lib-body > .act-label { margin-top: 14px; }
+.lib-body > .act-label:first-child { margin-top: 2px; }
+.lib-table { table-layout: fixed; }
+.lib-table th:nth-child(1) { width: 120px; } .lib-table th:nth-child(3) { width: 110px; } .lib-table th:last-child { width: 86px; }
+.lib-runs th:nth-child(2) { width: 150px; } .lib-runs th:nth-child(3) { width: 80px; }
+.lib-table td.ellipsis { max-width: 0; }
+.lib-table .chip + .chip { margin-left: 4px; }
+.run-card.compare-partner { outline: 1px dashed var(--accent); outline-offset: -1px; }
+.compare-chip { font-weight: 600; }
+.cmp-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.cmp-side { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+.cmp-side-body { min-width: 0; }
+.cmp-tag { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--subtle); font-weight: 700; }
+.cmp-name { font-size: 14px; font-weight: 600; text-align: left; }
+.cmp-body { padding: 4px 22px 24px; }
+.cmp-table { margin: 4px 0 16px; }
+.cmp-table caption { text-align: left; caption-side: top; }
+.cmp-table th[scope="row"] { font-weight: 400; color: inherit; text-align: left; font-size: 12.5px; }
+.cmp-table td.num, .cmp-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.cmp-agents { table-layout: fixed; }
+.cmp-agents th:first-child { width: 34%; }
+.cmp-agents tr.cmp-only th[scope="row"] { font-style: italic; }
+.delta-up { color: var(--c-warn); }
+.delta-down { color: var(--c-ok); }
+.cmp-note { font-size: 11.5px; }
+.insp-banners { padding: 0 12px 6px; }
+.insp-banners .banner { margin-top: 6px; }

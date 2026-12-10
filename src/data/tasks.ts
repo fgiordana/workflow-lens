@@ -6,6 +6,7 @@
 // Shapes (internal to Claude Code, may change; everything is parsed defensively):
 //   assistant tool_use Bash {command, description, run_in_background} / Monitor {command,
 //     description, timeout_ms, persistent} / TaskStop {task_id} (applied once its result succeeds)
+//     / Workflow {script | name | scriptPath, args, resumeFromRunId} (its args, kept with the launch)
 //   user tool_result + toolUseResult {backgroundTaskId, backgroundOutputPath}   (Bash)
 //                                    {taskId, timeoutMs, persistent}            (Monitor)
 //                                    {task_id, task_type, message}              (TaskStop)
@@ -28,6 +29,8 @@ const MAX_PENDING = 64;
 const MAX_SEEN = 20_000;
 /** Monitor events kept per task (the newest); older ones are counted in `eventsDropped`. */
 export const MAX_EVENT_LOG = 200;
+/** A Workflow call's args are kept (as compact JSON) up to this size; larger ones are only flagged. */
+export const MAX_ARGS_JSON = 64 * 1024;
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const str = (v: unknown, n = MAX_TEXT): string | undefined => (typeof v === 'string' && v ? clip(v, n) : undefined);
@@ -196,6 +199,43 @@ export interface WorkflowTaskState {
   /** When the Workflow call's launch result was recorded (every launch, resumes included, gets its own task id). */
   launchedAt?: number;
   stopRequested?: boolean;
+  /** What the Workflow call passed, when its tool_use was read. */
+  input?: WorkflowLaunchInput;
+}
+
+/** The args a Workflow call passed (the `args` input: any JSON value). */
+export interface WorkflowLaunchInput {
+  hasArgs: boolean;
+  /** A resume (`resumeFromRunId`): it reuses the run's own args, so it says nothing about them. */
+  resume?: boolean;
+  /** Compact JSON of the args; undefined without args or when they are larger than MAX_ARGS_JSON (`tooLarge`). */
+  argsJson?: string;
+  tooLarge?: boolean;
+}
+
+/** What a run's fresh launch passed as args: `json` (undefined: none). */
+export interface RunArgs {
+  json?: string;
+  tooLarge?: boolean;
+}
+
+/** The args part of a Workflow tool_use input. */
+export function launchInput(input: Json): WorkflowLaunchInput {
+  const resume = !!input && typeof input === 'object' && typeof input.resumeFromRunId === 'string' && input.resumeFromRunId !== '';
+  const out = launchArgs(input);
+  return resume ? { ...out, resume: true } : out;
+}
+
+function launchArgs(input: Json): WorkflowLaunchInput {
+  if (!input || typeof input !== 'object' || !('args' in input) || input.args === undefined) return { hasArgs: false };
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(input.args);
+  } catch {
+    json = undefined;
+  }
+  if (json === undefined) return { hasArgs: false };
+  return json.length > MAX_ARGS_JSON ? { hasArgs: true, tooLarge: true } : { hasArgs: true, argsJson: json };
 }
 
 interface PendingLaunch {
@@ -225,6 +265,8 @@ export class BackgroundTaskTracker {
   private pending = new Map<string, PendingLaunch>();
   /** TaskStop / KillShell calls waiting for their result: tool_use id -> task id. */
   private pendingStops = new Map<string, string>();
+  /** Workflow calls waiting for their launch result: tool_use id -> what they passed. */
+  private pendingWorkflows = new Map<string, WorkflowLaunchInput>();
   private seen = new Set<string>();
 
   /** Folds one transcript record in. `ownerAgentId` is set for an Agent-tool agent's transcript. Returns true when anything changed. */
@@ -246,6 +288,20 @@ export class BackgroundTaskTracker {
       /* unexpected shape: ignore the record */
     }
     return false;
+  }
+
+  /**
+   * A run's args: those its fresh launch passed (`{}`: none). Undefined when that launch was not
+   * read: resumes (`resumeFromRunId`) reuse the run's args and say nothing about them.
+   */
+  runArgsOf(runId: string): RunArgs | undefined {
+    let best: WorkflowTaskState | undefined;
+    for (const w of this.workflowTasks.values()) {
+      if (w.runId !== runId || !w.input || w.input.resume) continue;
+      if (!best || (w.launchedAt ?? 0) >= (best.launchedAt ?? 0)) best = w;
+    }
+    if (!best?.input) return undefined;
+    return best.input.hasArgs ? { json: best.input.argsJson, tooLarge: best.input.tooLarge } : {};
   }
 
   /** Workflow task id of a run (its latest launch), when a launch was seen. */
@@ -275,6 +331,9 @@ export class BackgroundTaskTracker {
           cwd,
         });
         if (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
+      } else if (b.name === 'Workflow') {
+        this.pendingWorkflows.set(b.id, launchInput(input));
+        if (this.pendingWorkflows.size > MAX_PENDING) this.pendingWorkflows.delete(this.pendingWorkflows.keys().next().value!);
       } else if (b.name === 'TaskStop' || b.name === 'KillShell' || b.name === 'KillBash') {
         // The stop only counts once its result arrives without an error (wrong id, already exited, …).
         const id = input.task_id ?? input.shell_id ?? input.bash_id;
@@ -309,6 +368,7 @@ export class BackgroundTaskTracker {
         if (stop !== undefined && !isError) changed = this.stopRequested(stop, at) || changed;
         this.pending.delete(toolUseId);
         this.pendingStops.delete(toolUseId);
+        this.pendingWorkflows.delete(toolUseId);
       }
     }
     return changed;
@@ -359,6 +419,8 @@ export class BackgroundTaskTracker {
       w.toolUseId ??= toolUseId;
       w.at ??= at;
       w.launchedAt ??= at;
+      const input = toolUseId ? this.pendingWorkflows.get(toolUseId) : undefined;
+      if (input) w.input ??= input;
       return true;
     }
     // Agent tool
