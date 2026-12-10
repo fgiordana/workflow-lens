@@ -34,6 +34,7 @@ import { Inspector } from './components/Inspector';
 import { RunList, filterRuns } from './components/RunList';
 import { RunPanel } from './components/RunPanel';
 import { SkillList, SkillPanel, SkillsOverview } from './components/Skills';
+import { ContextList, ContextMain } from './components/Context';
 import { SessionsOverview } from './components/Sessions';
 import { SidebarHead, SidebarResizer } from './components/Sidebar';
 import { TaskList } from './components/TaskList';
@@ -224,6 +225,7 @@ function App() {
     // The Sessions badge counts sessions waiting for you.
     sessions: liveView?.waitingCount ?? 0,
     spend: 0,
+    context: 0,
     code: 0,
   };
   const total: Record<Section, number> = {
@@ -234,6 +236,7 @@ function App() {
     skills: skills.length,
     sessions: liveView?.live.length ?? 0,
     spend: 0,
+    context: 0,
     code: codeTotal(code),
   };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
@@ -363,6 +366,9 @@ function App() {
         onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
       />
     );
+  } else if (ui.section === 'context') {
+    list = <ContextList ui={ui} onUi={setUi} />;
+    main = <ContextMain ui={ui} onUi={setUi} />;
   } else if (ui.section === 'code') {
     list = <CodeList ui={ui} onUi={setUi} now={clock} />;
     main = (

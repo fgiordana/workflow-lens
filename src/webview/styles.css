@@ -507,6 +507,40 @@ ol.events { flex: none; }
 body.vscode-high-contrast .spend-seg, body.vscode-high-contrast .budget-fill, body.vscode-high-contrast .ctx-fill { outline: 1px solid var(--vscode-contrastBorder); }
 .actions .segmented { margin: 0; }
 
+/* Block 3: Context (instruction files, memory, effective settings) */
+.ctx-folder { display: flex; align-items: center; gap: 6px; margin: 0 12px 8px; color: var(--c-muted); }
+.ctx-folder select { flex: 1; min-width: 0; padding: 3px 6px; border-radius: var(--radius); font: inherit; font-size: 12px;
+  background: var(--vscode-dropdown-background, var(--vscode-input-background)); color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-dropdown-border, var(--border)); }
+.ctx-folder select:focus-visible { outline: 1px solid var(--accent); }
+.ctx-tabs { margin: 0 0 10px; }
+.ctx-load { white-space: nowrap; }
+.ctx-load-startup { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ctx-load-off { opacity: 0.7; }
+.ctx-table th:nth-child(1) { width: 26%; } .ctx-table th:nth-child(2) { width: 18%; } .ctx-table th:nth-child(3) { width: 11%; }
+.ctx-table th:nth-child(6) { width: 10%; } .ctx-table th:nth-child(7) { width: 14%; }
+.ctx-import { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.ctx-index { margin-bottom: 8px; }
+.ctx-index td { vertical-align: top; }
+.ctx-sources { max-width: 960px; table-layout: fixed; }
+.ctx-sources th:nth-child(1) { width: 92px; } .ctx-sources th:nth-child(2) { width: 42%; } .ctx-sources th.num { width: 58px; }
+.ctx-sources td:nth-child(3) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-invisible { list-style: none; margin: 8px 0 4px; padding: 0; font-size: 12px; }
+.ctx-invisible li { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
+.ctx-group { margin-top: 18px; max-width: 960px; }
+.ctx-group-head { display: flex; align-items: center; gap: 7px; margin: 0 0 4px; padding-bottom: 4px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--border); }
+.ctx-note { font-size: 12px; margin: 4px 0; }
+.ctx-entry { padding: 6px 0 7px; border-bottom: 1px solid var(--border); }
+.ctx-entry-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ctx-key { font-weight: 600; overflow-wrap: anywhere; text-align: left; }
+.ctx-value { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; font-size: 12px; }
+.ctx-value .icon-btn { width: 20px; height: 20px; }
+.ctx-desc { font-size: 11.5px; margin: 2px 0 0; line-height: 1.4; max-width: 90ch; }
+.ctx-items, .ctx-overridden { list-style: none; margin: 4px 0 0 12px; padding: 0; font-size: 12px; }
+.ctx-items li, .ctx-overridden li { display: flex; align-items: center; gap: 6px; padding: 1px 0; min-width: 0; }
+.ctx-items .chip, .ctx-overridden .chip, .ctx-entry-head .chip { flex: none; }
+.ctx-overridden .ctx-value { text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--c-muted) 70%, transparent); color: var(--c-muted); }
+
 /* Block 4: Code section (pull requests and commits, worktrees, storage) */
 .code-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; }
 .code-tabs .code-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -222,6 +222,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('workflowLens.showSessions', () => showPanel({ section: 'sessions' })),
     vscode.commands.registerCommand('workflowLens.showSpend', () => showPanel({ section: 'spend' })),
   );
+  ctx.subscriptions.push(vscode.commands.registerCommand('workflowLens.showContext', () => showPanel({ section: 'context' })));
   // Block 5: the Library (scanned only while the dashboard shows it), Stop for tasks and agents, comparing runs.
   const library = new LibraryModel(store, () => path.dirname(projectsDir()), projectsDir);
   DashboardPanel.library = library;
