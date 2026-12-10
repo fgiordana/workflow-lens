@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, TaskRef } from '../shared/protocol';
+import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, SkillRef, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
 import { RunNotifier, type RunNotice } from '../data/notify';
 import { fmtCostShort, fmtDuration } from '../shared/format';
@@ -9,6 +9,7 @@ import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
+import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
 
@@ -61,14 +62,20 @@ export function activate(ctx: vscode.ExtensionContext) {
   const defsTree = new DefinitionsTree(defs, showCost);
   const defsView = vscode.window.createTreeView('workflowLens.definitions', { treeDataProvider: defsTree, showCollapseAll: true });
   defsView.onDidChangeVisibility((e) => e.visible && defs.scan(), null, ctx.subscriptions);
+  // Skills: the same, with the transcripts' activations as usage.
+  const skills = new SkillsModel(store, () => definitionsScope(workspaceRoot, projectsDir()));
+  const skillsTree = new SkillsTree(skills, showCost);
+  const skillsView = vscode.window.createTreeView('workflowLens.skills', { treeDataProvider: skillsTree, showCollapseAll: true });
+  skillsView.onDidChangeVisibility((e) => e.visible && skills.scan(), null, ctx.subscriptions);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
-  ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, status, control, { dispose: () => store.dispose() });
+  ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, skillsView, skills, status, control, { dispose: () => store.dispose() });
   const refreshTrees = () => {
     tree.refresh();
     tasksTree.refresh();
     agentsTree.refresh();
     defsTree.refreshUsage();
+    skillsTree.refreshUsage();
   };
 
   const roots = () => [
@@ -187,8 +194,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     );
     return pick?.run;
   };
-  const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, roots(), sel);
+  const showPanel = (sel?: PanelSelect) => DashboardPanel.show(ctx, store, control, defs, skills, roots(), sel);
   registerDefinitionCommands(ctx, defs, (def?: DefRef) => showPanel({ section: 'defs', def }));
+  registerSkillCommands(ctx, skills, (skill?: SkillRef) => showPanel({ section: 'skills', skill }));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
     if (!arg || typeof arg !== 'object') return undefined;
@@ -237,6 +245,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       // refreshNow emits 'change' (trees, status bar and the dashboard) when anything changed.
       if (!store.refreshNow()) onChange();
       defs.scan();
+      skills.scan();
     }),
     vscode.commands.registerCommand('workflowLens.showRun', (node?: Node) => {
       const run = runOf(node);
@@ -289,9 +298,15 @@ export function activate(ctx: vscode.ExtensionContext) {
         // notifications, bridge, …) only re-render here.
         const forStore = WorkflowStore.SETTINGS.some((k) => e.affectsConfiguration(`workflowLens.${k}`));
         if (!forStore || !store.setOptions(storeOpts())) onChange();
-        if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) defs.reconfigure();
-        else defs.scan();
+        if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) {
+          defs.reconfigure();
+          skills.reconfigure();
+        } else {
+          defs.scan();
+          skills.scan();
+        }
         defsTree.refresh();
+        skillsTree.refresh();
       }
     }),
   );

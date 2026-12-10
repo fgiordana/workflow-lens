@@ -346,6 +346,20 @@ pre.output { flex: 1 1 0; min-height: 180px; overflow: auto; margin-bottom: 0; }
 .def-agents .row-btn { padding: 5px 8px; border-radius: var(--radius); }
 .def-prompt { padding: 4px 0 0; }
 
+/* skills */
+.skill-chips { display: inline-flex; align-items: center; gap: 3px; min-width: 0; flex-shrink: 1; overflow: hidden; }
+.skill-chip { gap: 3px; padding: 0 5px; line-height: 16px; font-size: 10.5px; white-space: nowrap; }
+.skill-chip .codicon { font-size: 10px !important; }
+.run-skills { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.run-skills .skill-chips, .insp-meta .skill-chips { flex-wrap: wrap; overflow: visible; }
+.act-skill .act-title { color: var(--vscode-textLink-foreground, var(--c-run)); }
+.act-args { flex: 0 1 auto; max-width: 40%; font-size: 12px; }
+.act-body > .link { margin: 2px 0 6px; }
+.skill-files { padding: 2px 0; max-width: 760px; font-size: 12px; }
+.skill-files li { padding: 2px 8px; }
+.row-btn.static { cursor: default; }
+.row-btn.static:hover { background: none; }
+
 /* empty states */
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; padding: 48px 24px; color: var(--c-muted); height: 100%; min-height: 160px; }
 .empty-icon { font-size: 30px !important; opacity: 0.7; }

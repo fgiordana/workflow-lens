@@ -6,6 +6,7 @@ import type { UiState } from '../vscode';
 import { AGENT_STATUS, Dot } from './common';
 import { CostBadge } from './Cost';
 import { ListControls, ListGroup, SessionHead, bySession } from './Sidebar';
+import { SkillChips } from './Skills';
 
 const isRunning = (a: StandaloneAgentView): boolean => a.status === 'running' || (a.children ?? []).some((c) => isRunning(c as StandaloneAgentView));
 export const sameAgent = (a: StandaloneAgentView, r?: AgentRef | null) => !!r && r.scope === 'session' && r.sessionId === a.sessionId && r.agentId === a.agentId;
@@ -91,6 +92,7 @@ function AgentCard({ agent: a, depth, now, selected, onClick }: { agent: Standal
         {a.toolCalls > 0 && <span>{a.toolCalls} tools</span>}
         {!a.toolCalls && a.tokens.output > 0 && <span>{fmtTokens(a.tokens.output)} out</span>}
         <CostBadge cost={a.cost} />
+        <SkillChips uses={a.skills} max={2} />
       </div>
     </div>
   );

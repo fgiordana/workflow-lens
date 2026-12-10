@@ -11,6 +11,7 @@
 //   <configDir>                                   $CLAUDE_CONFIG_DIR when set (absolute), else ~/.claude
 //     settings.json                               user settings
 //     agents/<name>.md                            user subagents
+//     skills/<name>/SKILL.md                      user skills (the folder may hold scripts/, references/, …)
 //     sessions/<pid>.json                         one per running Claude Code process
 //     projects/<slug>/                            one per project folder (see projectSlug)
 //       <session>.jsonl                           the session's main transcript
@@ -19,6 +20,8 @@
 //       <session>/workflows/<runId>.json          the run's final state, written when it ends or stops
 //       <session>/workflows/scripts/<name>-<runId>.js   the run's script
 //   <project>/.claude/settings.json, settings.local.json, agents/   project settings and subagents
+//   <project>/.claude/skills/<name>/SKILL.md      project skills
+//   <plugin root>/agents/, skills/<name>/SKILL.md  a plugin's subagents and skills
 //   …/<session>/tasks/<taskId>.output             a background task's output (path recorded in the transcript)
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -70,6 +73,14 @@ export const projectSettingsPath = (root) => path.join(root, '.claude', 'setting
 export const localSettingsPath = (root) => path.join(root, '.claude', 'settings.local.json');
 export const userAgentsDir = (configDir) => path.join(configDir, 'agents');
 export const projectAgentsDir = (root) => path.join(root, '.claude', 'agents');
+export const userSkillsDir = (configDir) => path.join(configDir, 'skills');
+export const projectSkillsDir = (root) => path.join(root, '.claude', 'skills');
+/** A plugin's skills folder: <plugin root>/skills/ */
+export const pluginSkillsDir = (pluginRoot) => path.join(pluginRoot, 'skills');
+/** The file that makes a folder a skill. */
+export const SKILL_FILE = 'SKILL.md';
+/** <skill folder>/SKILL.md */
+export const skillFileOf = (skillDir) => path.join(skillDir, SKILL_FILE);
 
 // ------------------------------------------------------------------ sessions
 
