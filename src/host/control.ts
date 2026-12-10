@@ -14,6 +14,7 @@ import type { BridgeInfo, ControlAction, ControlRequestState, RunView } from '..
 import { JsonlTail } from '../data/jsonl';
 
 export const REQUESTS_FILE = '.workflow-requests.jsonl';
+const WORKFLOW_TASK_RE = /^w[a-z0-9]{6,20}$/;
 export const ACKS_FILE = path.join('.claude', 'workflow-control', 'acks.jsonl');
 
 export class ControlClient implements vscode.Disposable {
@@ -82,6 +83,7 @@ export class ControlClient implements vscode.Disposable {
       workflowName: run.name,
       scriptPath: run.scriptPath ?? '',
       sessionId: run.sessionId,
+      ...(run.taskId && WORKFLOW_TASK_RE.test(run.taskId) ? { taskId: run.taskId } : {}),
       requestedAt: new Date(now).toISOString(),
     };
     try {
@@ -144,7 +146,9 @@ export function fallbackPrompt(run: RunView, action: ControlAction): string {
   const script = run.scriptPath ? JSON.stringify(run.scriptPath) : '<script path unknown>';
   switch (action) {
     case 'stop':
-      return `Workflow Lens request: stop the workflow ${id} with TaskStop, using the task ID you launched it with.`;
+      return run.taskId && WORKFLOW_TASK_RE.test(run.taskId)
+        ? `Workflow Lens request: stop the workflow ${id} with TaskStop, task_id "${run.taskId}".`
+        : `Workflow Lens request: stop the workflow ${id} with TaskStop, using the task ID you launched it with.`;
     case 'resume':
       return `Workflow Lens request: resume the workflow ${id}: Workflow({scriptPath: ${script}, resumeFromRunId: "${run.runId}"}). Stop it first if it is still running.`;
     case 'restart':

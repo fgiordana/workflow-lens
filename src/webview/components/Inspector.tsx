@@ -9,11 +9,20 @@ import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
 
 type Tab = UiState['inspectorTab'];
 
-export function Inspector(props: { detail: AgentDetail | null; loading: boolean; now: number; tab: Tab; onTab: (t: Tab) => void; onClose: () => void }) {
+export function Inspector(props: {
+  detail: AgentDetail | null;
+  loading: boolean;
+  now: number;
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  onClose: () => void;
+  full?: boolean;
+}) {
   const { detail: d, now, tab } = props;
+  const cls = `inspector ${props.full ? 'full' : ''}`;
   if (!d) {
     return (
-      <aside class="inspector">
+      <aside class={cls}>
         <div class="insp-head">
           <span class="grow" />
           <button class="icon-btn" title="Close (Esc)" onClick={props.onClose}>
@@ -34,13 +43,15 @@ export function Inspector(props: { detail: AgentDetail | null; loading: boolean;
     ['tokens', 'Tokens', 'dashboard'],
   ];
   return (
-    <aside class="inspector">
+    <aside class={cls}>
       <div class="insp-head">
         <AgentIcon status={d.status} />
         <div class="insp-title">
           <div class="insp-name">{d.label}</div>
           <div class="insp-meta">
             {d.phase && <span class="chip">{d.phase}</span>}
+            {d.agentType && <span class="chip">{d.agentType}</span>}
+            {d.background && <span class="chip" title="Started with run_in_background">background</span>}
             <span>{AGENT_STATUS[d.status].label}</span>
             {d.startedAt && <span>{fmtDuration(end - d.startedAt)}</span>}
             {d.model && <span class="mono">{d.model}</span>}
@@ -117,7 +128,7 @@ function LatestMessage({ detail: d }: { detail: AgentDetail }) {
   if (!last) return <Empty icon="hourglass" title="No output yet">The agent's result appears here when it finishes.</Empty>;
   return (
     <div class="result">
-      <div class="muted small-caps">Latest message (agent still working)</div>
+      <div class="muted small-caps">{d.status === 'running' ? 'Latest message (agent still working)' : 'Latest message'}</div>
       <Markdown text={last.output ?? last.title} />
     </div>
   );

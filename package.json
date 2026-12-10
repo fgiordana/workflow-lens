@@ -1,7 +1,7 @@
 {
   "name": "workflow-lens",
   "displayName": "Workflow Lens",
-  "description": "Monitor, inspect and manage Claude Code workflows: live agent timeline, transcripts, tokens, estimated cost, files and one-click stop/resume/restart.",
+  "description": "Monitor, inspect and manage Claude Code workflows, background tasks and agents: live agent timeline, transcripts, tokens, estimated cost, files and one-click stop/resume/restart.",
   "version": "0.1.0",
   "publisher": "local",
   "license": "UNLICENSED",
@@ -33,6 +33,16 @@
           "id": "workflowLens.runs",
           "name": "Workflows",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "workflowLens.tasks",
+          "name": "Background Tasks",
+          "icon": "media/activity.svg"
+        },
+        {
+          "id": "workflowLens.agents",
+          "name": "Agents",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -40,6 +50,14 @@
       {
         "view": "workflowLens.runs",
         "contents": "No Claude Code workflow runs found for this workspace yet.\nRuns appear here as soon as Claude starts a workflow.\n[Open Dashboard](command:workflowLens.openDashboard)"
+      },
+      {
+        "view": "workflowLens.tasks",
+        "contents": "No background tasks yet.\nShell commands Claude runs in the background (and its Monitors) appear here, with their status and output.\n[Open Dashboard](command:workflowLens.openDashboard)"
+      },
+      {
+        "view": "workflowLens.agents",
+        "contents": "No agents outside workflows yet.\nAgents Claude starts with the Agent tool, in the foreground or background, appear here with their activity and estimated cost.\n[Open Dashboard](command:workflowLens.openDashboard)"
       }
     ],
     "commands": [
@@ -101,6 +119,24 @@
         "title": "Reveal Run Folder",
         "category": "Workflow Lens",
         "icon": "$(folder-opened)"
+      },
+      {
+        "command": "workflowLens.showTask",
+        "title": "Show Task in Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "workflowLens.openTaskOutput",
+        "title": "Open Task Output",
+        "category": "Workflow Lens",
+        "icon": "$(output)"
+      },
+      {
+        "command": "workflowLens.showAgent",
+        "title": "Show Agent in Dashboard",
+        "category": "Workflow Lens",
+        "icon": "$(eye)"
       }
     ],
     "menus": {
@@ -113,6 +149,26 @@
         {
           "command": "workflowLens.refresh",
           "when": "view == workflowLens.runs",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.openDashboard",
+          "when": "view == workflowLens.tasks",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.refresh",
+          "when": "view == workflowLens.tasks",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.openDashboard",
+          "when": "view == workflowLens.agents",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.refresh",
+          "when": "view == workflowLens.agents",
           "group": "navigation@2"
         }
       ],
@@ -176,6 +232,46 @@
           "command": "workflowLens.openTranscript",
           "when": "view == workflowLens.runs && viewItem == agent",
           "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openTaskOutput",
+          "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.showTask",
+          "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
+          "group": "inline@2"
+        },
+        {
+          "command": "workflowLens.showTask",
+          "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openTaskOutput",
+          "when": "view == workflowLens.tasks && viewItem =~ /^task:/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.openTranscript",
+          "when": "view == workflowLens.agents && viewItem == agent:standalone",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.showAgent",
+          "when": "view == workflowLens.agents && viewItem == agent:standalone",
+          "group": "inline@2"
+        },
+        {
+          "command": "workflowLens.showAgent",
+          "when": "view == workflowLens.agents && viewItem == agent:standalone",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openTranscript",
+          "when": "view == workflowLens.agents && viewItem == agent:standalone",
+          "group": "1_open@2"
         }
       ],
       "commandPalette": [
@@ -210,6 +306,10 @@
         {
           "command": "workflowLens.revealRun",
           "when": "false"
+        },
+        {
+          "command": "workflowLens.showAgent",
+          "when": "false"
         }
       ]
     },
@@ -219,7 +319,8 @@
         "workflowLens.claudeProjectsDir": {
           "type": "string",
           "default": "",
-          "description": "Override the Claude Code projects directory (default: ~/.claude/projects)."
+          "scope": "machine",
+          "description": "Override the Claude Code projects directory (default: $CLAUDE_CONFIG_DIR/projects, else ~/.claude/projects). Its parent folder is used as the Claude config folder (open sessions). User (or remote) settings only: a workspace cannot change it."
         },
         "workflowLens.showAllProjects": {
           "type": "boolean",
@@ -237,6 +338,20 @@
           "default": 7,
           "minimum": 1,
           "description": "Hide finished runs older than this many days."
+        },
+        "workflowLens.maxSessions": {
+          "type": "number",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 500,
+          "description": "How many of the most recent Claude Code sessions (within historyDays) to track for background tasks, agents outside workflows and session costs. Large transcripts are read progressively."
+        },
+        "workflowLens.taskOutputTailKB": {
+          "type": "number",
+          "default": 64,
+          "minimum": 4,
+          "maximum": 1024,
+          "description": "How much of the end of a background task's output file the dashboard shows, in KB."
         },
         "workflowLens.bridgeTimeoutSeconds": {
           "type": "number",

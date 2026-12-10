@@ -38,8 +38,17 @@ export interface CostEstimate {
   byModel: ModelCost[];
 }
 
-/** Addresses an agent: a workflow agent by run + journal key. */
-export type AgentRef = { scope: 'run'; runId: string; agentKey: string };
+/**
+ * Addresses an agent: a workflow agent by run + journal key, or any agent whose transcript lives
+ * in a session's `subagents/` folder (Agent-tool agents, and agents nested under them or under
+ * workflow agents) by session + agent id.
+ */
+export type AgentRef = { scope: 'run'; runId: string; agentKey: string } | { scope: 'session'; sessionId: string; agentId: string };
+
+export const sameRef = (a?: AgentRef | null, b?: AgentRef | null): boolean =>
+  !!a &&
+  !!b &&
+  (a.scope === 'run' ? b.scope === 'run' && a.runId === b.runId && a.agentKey === b.agentKey : b.scope === 'session' && a.sessionId === b.sessionId && a.agentId === b.agentId);
 
 export interface PhaseView {
   index: number;
@@ -65,6 +74,77 @@ export interface AgentSummary {
   lastAction?: string;
   /** True when the result was replayed from an earlier launch (resume cache). */
   cached: boolean;
+  /** Agents this agent spawned with the Agent tool (session-scoped; see AgentRef). */
+  children?: AgentSummary[];
+}
+
+export type TaskKind = 'bash' | 'monitor' | 'other';
+export type TaskStatus = 'running' | 'completed' | 'failed' | 'killed' | 'stopped' | 'expired' | 'unknown';
+
+/** A background shell command or Monitor started by the main session or an Agent-tool agent. */
+export interface BackgroundTaskView {
+  id: string;
+  kind: TaskKind;
+  sessionId: string;
+  project: string;
+  /** Set when an Agent-tool agent (not the main thread) launched the task. */
+  ownerAgentId?: string;
+  ownerLabel?: string;
+  toolUseId?: string;
+  description?: string;
+  /** The shell command (clipped to 4000 characters). */
+  command?: string;
+  status: TaskStatus;
+  exitCode?: number;
+  /** Claude Code's completion summary, e.g. `Background command "x" completed (exit code 0)`. */
+  summary?: string;
+  startedAt?: number;
+  endedAt?: number;
+  lastActivity?: number;
+  /** Monitor events delivered so far. */
+  events: number;
+  lastEvent?: string;
+  /** Size of the output file, when it exists. */
+  outputSize?: number;
+  /** A non-persistent Monitor's expiry time. */
+  expiresAt?: number;
+}
+
+/** An agent started with the Agent tool (foreground or background), outside any workflow. */
+export interface StandaloneAgentView extends AgentSummary {
+  sessionId: string;
+  project: string;
+  agentType: string;
+  /** Built-in agent type (general-purpose, Explore, …) rather than a custom definition. */
+  builtInType: boolean;
+  /** A fork of the main conversation. */
+  fork: boolean;
+  background: boolean;
+  /** Status from the background task notification, when there was one. */
+  taskStatus?: TaskStatus;
+  parentAgentId?: string;
+  spawnDepth: number;
+  children?: StandaloneAgentView[];
+}
+
+/** A Claude Code session (one main transcript) and what it spent. */
+export interface SessionView {
+  sessionId: string;
+  project: string;
+  /** Claude Code's generated title for the conversation. */
+  title?: string;
+  /** A Claude Code process currently has the session open. */
+  live: boolean;
+  lastActivity?: number;
+  /** The main conversation (excluding workflows and agents). */
+  mainCost: CostEstimate;
+  /** Main conversation + workflow runs + agents. */
+  totalCost: CostEstimate;
+  runIds: string[];
+  agentCount: number;
+  taskCount: number;
+  /** The transcript is still being read (large files load progressively); totals are partial. */
+  loading?: boolean;
 }
 
 export interface RunView {
@@ -73,6 +153,8 @@ export interface RunView {
   description?: string;
   project: string;
   sessionId: string;
+  /** The background task id (`w…`) of the launch, from the session transcript. */
+  taskId?: string;
   scriptPath?: string;
   runDir: string;
   status: RunStatus;
@@ -130,6 +212,10 @@ export interface PromptPart {
 
 export interface AgentDetail extends AgentSummary {
   ref: AgentRef;
+  /** Session agents only: what kind of agent it is. */
+  agentType?: string;
+  background?: boolean;
+  sessionId?: string;
   transcriptPath?: string;
   prompt: PromptPart[];
   activity: ActivityItem[];
@@ -159,14 +245,37 @@ export interface BridgeInfo {
 
 // ---------------------------------------------------------------- messages
 
+export type Section = 'runs' | 'tasks' | 'agents';
+
+export interface TaskRef {
+  sessionId: string;
+  taskId: string;
+}
+
 export type HostToWebview =
-  | { type: 'state'; runs: RunView[]; requests: ControlRequestState[]; bridge: BridgeInfo; showCost: boolean; now: number }
+  | {
+      type: 'state';
+      runs: RunView[];
+      tasks: BackgroundTaskView[];
+      agents: StandaloneAgentView[];
+      sessions: SessionView[];
+      requests: ControlRequestState[];
+      bridge: BridgeInfo;
+      showCost: boolean;
+      now: number;
+    }
   | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
-  | { type: 'select'; runId: string; agentKey?: string };
+  /** The tail of a background task's output file (ANSI and control characters removed). */
+  | { type: 'taskOutput'; sessionId: string; taskId: string; text: string; size: number; truncated: boolean; error?: string }
+  /** Reveal something chosen in the tree: a run (and agent), an agent, or a task. */
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef };
 
 export type WebviewToHost =
   | { type: 'ready' }
   | { type: 'selectAgent'; ref: AgentRef | null }
+  | { type: 'selectTask'; sessionId: string; taskId: string }
+  | { type: 'selectTask'; sessionId: null }
+  | { type: 'openTaskOutput'; sessionId: string; taskId: string }
   | { type: 'action'; runId: string; action: ControlAction }
   | { type: 'openFile'; path: string }
   | { type: 'openScript'; runId: string }
@@ -175,6 +284,21 @@ export type WebviewToHost =
   | { type: 'revealRun'; runId: string }
   | { type: 'openBridgeDocs' }
   | { type: 'copy'; text: string };
+
+/**
+ * In the Workflows section, agents nested under a workflow agent are selected with this key
+ * prefix (journal keys never start with '@').
+ */
+export const NESTED_KEY_PREFIX = '@';
+
+/** The reference of an agent shown in a run: a journal key, or a nested agent's '@<agentId>'. */
+export function runAgentRef(run: Pick<RunView, 'runId' | 'sessionId'>, key: string): AgentRef {
+  return key.startsWith(NESTED_KEY_PREFIX)
+    ? { scope: 'session', sessionId: run.sessionId, agentId: key.slice(NESTED_KEY_PREFIX.length) }
+    : { scope: 'run', runId: run.runId, agentKey: key };
+}
+
+export const isTaskActive = (s: TaskStatus) => s === 'running';
 
 export const emptyTokens = (): TokenUsage => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 });
 

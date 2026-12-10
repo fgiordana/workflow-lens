@@ -27,10 +27,11 @@ Uninstall: remove the `FileChanged` entry. The extension detects that the bridge
 ## Security model
 
 - **Same OS user only.** Only processes that can write the project folder can send requests.
-- **Requests can only stop, resume or restart a workflow run of the same Claude session** (`sessionId` must equal the hook's `session_id`). Requests addressed to other sessions are ignored, because those sessions handle their own.
+- **Requests can only stop, resume or restart a workflow run of this project.** `sessionId` names the session that started the run, which may be an earlier session (see [Runs from earlier sessions](#runs-from-earlier-sessions)); it does not have to equal the hook's `session_id`. When several sessions of the project are live, the first to claim a request handles it and the others ignore it.
 - **Strict validation:**
   - `id` must be a UUID, `action` one of the enum values, and `runId` must match `^wf_[a-z0-9-]{6,40}$`.
   - The request must be under 10 minutes old.
+  - An optional `taskId`, the run's background task id, must match `^w[a-z0-9]{6,20}$`, otherwise it is dropped. When present, the STOP instruction names it.
   - `scriptPath` must be absolute and normalized, use only safe characters, sit directly inside `~/.claude/projects/<project>/<session>/workflows/scripts/`, end with `-<runId>.js`, and exist.
 - **No free text reaches Claude.** The stderr message is a fixed template filled only with validated values and a workflow name reduced to `[A-Za-z0-9_.-]`, at most 64 characters.
 - **Each request is delivered at most once.** A per-session state file records processed IDs.

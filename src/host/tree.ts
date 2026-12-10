@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { AgentStatus, AgentSummary, CostEstimate, RunStatus, RunView } from '../shared/protocol';
-import { totalTokens } from '../shared/protocol';
+import { NESTED_KEY_PREFIX, totalTokens } from '../shared/protocol';
 import type { WorkflowStore } from '../data/store';
 import { sumCosts } from '../shared/pricing';
 import { fmtCost, fmtCostShort, fmtDuration, fmtTokens } from '../shared/format';
@@ -13,7 +13,7 @@ const RUN_ICON: Record<RunStatus, [string, string?]> = {
   failed: ['error', 'charts.red'],
   unknown: ['question', 'descriptionForeground'],
 };
-const AGENT_ICON: Record<AgentStatus, [string, string?]> = {
+export const AGENT_ICON: Record<AgentStatus, [string, string?]> = {
   queued: ['circle-large-outline', 'descriptionForeground'],
   running: ['loading~spin', 'charts.blue'],
   done: ['check', 'charts.green'],
@@ -21,12 +21,21 @@ const AGENT_ICON: Record<AgentStatus, [string, string?]> = {
   failed: ['error', 'charts.red'],
   stopped: ['circle-slash', 'descriptionForeground'],
 };
-const icon = ([id, color]: [string, string?]) => new vscode.ThemeIcon(id, color ? new vscode.ThemeColor(color) : undefined);
+export const icon = ([id, color]: [string, string?]) => new vscode.ThemeIcon(id, color ? new vscode.ThemeColor(color) : undefined);
 
+/** `nested`: an agent spawned by a workflow agent (addressed by session; see NESTED_KEY_PREFIX). */
 export type Node =
   | { kind: 'run'; run: RunView }
   | { kind: 'phase'; run: RunView; phase: string }
-  | { kind: 'agent'; run: RunView; agent: AgentSummary };
+  | { kind: 'agent'; run: RunView; agent: AgentSummary; nested?: boolean };
+
+/** The dashboard key of an agent node (journal key, or '@<agentId>' for a nested agent). */
+export const agentNodeKey = (n: Extract<Node, { kind: 'agent' }>) => (n.nested ? `${NESTED_KEY_PREFIX}${n.agent.agentId}` : n.agent.key);
+
+/** Duration label of an agent: until its end, or until now while it runs. */
+export function agentDuration(a: AgentSummary, now: number): string {
+  return a.startedAt ? fmtDuration((a.endedAt ?? (a.status === 'running' ? now : a.lastActivity ?? now)) - a.startedAt) : '';
+}
 
 export class RunsTree implements vscode.TreeDataProvider<Node> {
   private readonly emitter = new vscode.EventEmitter<Node | undefined>();
@@ -53,7 +62,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
       ];
     }
     if (node.kind === 'phase') return node.run.agents.filter((a) => a.phase === node.phase).map((agent) => ({ kind: 'agent', run: node.run, agent }));
-    return [];
+    return (node.agent.children ?? []).map((agent) => ({ kind: 'agent', run: node.run, agent, nested: true }));
   }
 
   getTreeItem(node: Node): vscode.TreeItem {
@@ -89,13 +98,16 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
       return item;
     }
     const a = node.agent;
-    const item = new vscode.TreeItem(a.label, vscode.TreeItemCollapsibleState.None);
-    item.id = `agent:${node.run.runId}:${a.key}`;
+    const kids = a.children?.length ?? 0;
+    const item = new vscode.TreeItem(a.label, kids ? (a.status === 'running' ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed) : vscode.TreeItemCollapsibleState.None);
+    item.id = `agent:${node.run.runId}:${agentNodeKey(node)}`;
     item.iconPath = icon(AGENT_ICON[a.status]);
-    const dur = a.startedAt ? fmtDuration((a.endedAt ?? (a.status === 'running' ? now : a.lastActivity ?? now)) - a.startedAt) : '';
-    item.description = [a.status === 'cached' ? 'cached' : a.status, dur, a.toolCalls ? `${a.toolCalls} tools` : '', showCost ? fmtCostShort(a.cost) : ''].filter(Boolean).join(' · ');
+    const dur = agentDuration(a, now);
+    item.description = [a.status === 'cached' ? 'cached' : a.status, dur, a.toolCalls ? `${a.toolCalls} tools` : '', kids ? `${kids} sub-agent${kids > 1 ? 's' : ''}` : '', showCost ? fmtCostShort(a.cost) : '']
+      .filter(Boolean)
+      .join(' · ');
     const md = new vscode.MarkdownString(
-      `**${escapeMd(a.label)}** — ${a.status}\n\n${a.lastAction ? `Last: ${escapeMd(a.lastAction)}\n\n` : ''}${fmtTokens(a.tokens.output)} output tokens · ${a.model ?? ''}`,
+      `**${escapeMd(a.label)}** — ${a.status}\n\n${a.lastAction ? `Last: ${escapeMd(a.lastAction)}\n\n` : ''}${fmtTokens(a.tokens.output)} output tokens · ${escapeMd(a.model ?? '')}`,
     );
     if (showCost) appendCostTable(md, a.cost);
     item.tooltip = md;
@@ -116,4 +128,4 @@ export function appendCostTable(md: vscode.MarkdownString, cost: CostEstimate | 
   if (cost.unpricedTokens > 0) md.appendMarkdown(`\n${fmtTokens(cost.unpricedTokens)} tokens from models without a known price are not included (set workflowLens.pricing).`);
 }
 
-const escapeMd = (s: string) => s.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
+export const escapeMd = (s: string) => s.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');

@@ -6,7 +6,8 @@
 <!-- Preview harness: renders the real webview bundle with fixture data (npm run preview:fixture)
      and VS Code "Dark Modern" / "Light Modern" theme variables. Query params:
      ?run=<runId>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens
-     &theme=dark|light&filter=all|active|finished&empty=1 -->
+     &theme=dark|light&filter=all|active|finished&empty=1
+     &section=runs|tasks|agents&task=<taskId or description>&sagent=<agentId or label> -->
 <link rel="stylesheet" href="../dist/media/codicon.css">
 <link rel="stylesheet" href="../dist/webview.css">
 <style>
@@ -49,6 +50,11 @@
   const q = new URLSearchParams(location.search);
   document.body.className = `${q.get('theme') === 'light' ? 'light vscode-light' : 'dark vscode-dark'}`;
   const fx = q.get('empty') ? { runs: [], details: {}, generatedAt: Date.now() } : await (await fetch('./fixture.json', { cache: 'no-store' })).json();
+  const tasks = fx.tasks || [], agents = fx.agents || [], sessions = fx.sessions || [];
+  const taskQ = q.get('task'), agentQ2 = q.get('sagent');
+  const pickTask = taskQ ? tasks.find((t) => t.id === taskQ || t.description === taskQ) : undefined;
+  const flatAgents = (l) => l.flatMap((a) => [a, ...flatAgents(a.children || [])]);
+  const pickSAgent = agentQ2 ? flatAgents(agents).find((a) => a.agentId === agentQ2 || a.label === agentQ2) : undefined;
   // Freeze "now" at fixture time so elapsed values are meaningful.
   const offset = Date.now() - fx.generatedAt;
   const RealDate = Date; const realNow = RealDate.now.bind(RealDate);
@@ -59,6 +65,9 @@
   const pickAgent = pickRun && agentQ ? pickRun.agents.find((a) => a.key === agentQ || a.label === agentQ) : undefined;
   const send = (m) => window.dispatchEvent(new MessageEvent('message', { data: m }));
   let state = {
+    section: q.get('section') || (pickTask ? 'tasks' : pickSAgent ? 'agents' : 'runs'),
+    task: pickTask ? { sessionId: pickTask.sessionId, taskId: pickTask.id } : null,
+    agentRef: pickSAgent ? { scope: 'session', sessionId: pickSAgent.sessionId, agentId: pickSAgent.agentId } : null,
     runId: pickRun && pickRun.runId, agentKey: pickAgent ? pickAgent.key : null,
     filter: q.get('filter') || 'all', search: '', tab: q.get('tab') || 'timeline', inspectorTab: q.get('itab') || 'activity',
   };
@@ -66,8 +75,10 @@
     getState: () => state,
     setState: (s) => { state = s; },
     postMessage: (m) => {
-      if (m.type === 'ready') send({ type: 'state', runs, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, showCost: q.get('cost') !== 'off', now: Date.now() });
+      if (m.type === 'ready') send({ type: 'state', runs, tasks, agents, sessions, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: q.get('bridge') !== 'off', detail: '.claude/settings.json' }, showCost: q.get('cost') !== 'off', now: Date.now() });
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
+      if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'session') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.sessionDetails || {})[`${m.ref.sessionId}/${m.ref.agentId}`] || null }), 10);
+      if (m.type === 'selectTask' && m.sessionId) setTimeout(() => send((fx.outputs || {})[`${m.sessionId}/${m.taskId}`] ? { type: 'taskOutput', ...fx.outputs[`${m.sessionId}/${m.taskId}`] } : { type: 'taskOutput', sessionId: m.sessionId, taskId: m.taskId, text: '', size: 0, truncated: false, error: 'No output file in the fixture.' }), 10);
     },
   });
   const s = document.createElement('script');
