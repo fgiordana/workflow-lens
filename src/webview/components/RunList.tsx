@@ -2,6 +2,7 @@ import type { RunView } from '../../shared/protocol';
 import { fmtDuration, fmtTokens } from '../../shared/format';
 import type { UiState } from '../vscode';
 import { Icon, RUN_STATUS } from './common';
+import { CostBadge } from './Cost';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -70,6 +71,7 @@ function RunCard({ run: r, now, selected, onClick }: { run: RunView; now: number
           {r.totals.agentsDone}/{r.totals.agentsTotal} agents
         </span>
         <span>{fmtTokens(r.totals.tokens.output)} out</span>
+        <CostBadge cost={r.totals.cost} />
       </div>
       <div class="mini-progress" title={`${r.totals.agentsDone}/${r.totals.agentsTotal} agents done`}>
         <span class="seg tone-bg-ok" style={{ width: `${seg(['done', 'cached']) * 100}%` }} />
