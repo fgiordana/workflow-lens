@@ -1,5 +1,7 @@
 import { useState } from 'preact/hooks';
-import type { ActivityItem, AgentDetail, AgentRef, RequestsView, SkillDefinition, SkillRef } from '../../shared/protocol';
+import type { ActivityItem, AgentDetail, AgentRef, ControlRequestState, RequestsView, SkillDefinition, SkillRef } from '../../shared/protocol';
+import { stopAgentProblem } from '../../shared/remote';
+import { RequestBanner } from './RunPanel';
 import { totalTokens } from '../../shared/protocol';
 import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
 import { activitySignal, optionId, uniqueKeys } from '../a11y';
@@ -30,6 +32,8 @@ export function Inspector(props: {
   /** The Requests tab: what the host sent for the shown agent (view: null = no transcript; absent = no reply yet), and how to ask for more rows. */
   requests?: { ref: AgentRef; view: RequestsView | null };
   onMoreRequests?: () => void;
+  /** Requests sent from the UI (Stop's are shown for a background agent). */
+  stopRequests?: ControlRequestState[];
 }) {
   const { detail: d, now, tab } = props;
   const cls = `inspector ${props.full ? 'full' : ''}`;
@@ -65,6 +69,11 @@ export function Inspector(props: {
   ];
   // Per-agent view state (follow, expanded rows) must not carry over to another agent.
   const agentKey = JSON.stringify(d.ref);
+  // Background agents started with the Agent tool can be stopped (TaskStop, through the hook bridge).
+  const sref = d.ref.scope === 'session' ? d.ref : null;
+  const canStop = !!sref && d.background === true && d.status === 'running';
+  const stopProblem = canStop ? stopAgentProblem({ agentId: sref!.agentId, status: d.status, background: true, parentAgentId: d.parentAgentId }) : '';
+  const stopReqs = sref ? (props.stopRequests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === sref.agentId && q.sessionId === sref.sessionId && now - q.updatedAt < 120_000) : [];
   return (
     <aside class={cls} aria-label={`Agent ${d.label}`}>
       <div class="insp-head">
@@ -90,6 +99,17 @@ export function Inspector(props: {
             <SkillChips uses={d.skills} skills={props.skills} onSkill={props.onSkill} max={6} />
           </div>
         </div>
+        {canStop && sref && (
+          <button
+            class="icon-btn danger"
+            disabled={!!stopProblem}
+            title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : 'Stop this background agent: asks the session that started it to call TaskStop (confirms first)'}
+            aria-label="Stop this background agent"
+            onClick={() => post({ type: 'stopAgent', sessionId: sref.sessionId, agentId: sref.agentId })}
+          >
+            <Icon name="debug-stop" />
+          </button>
+        )}
         <button class="icon-btn" title="Open raw transcript" aria-label="Open raw transcript" onClick={() => post({ type: 'openTranscript', ref: d.ref })}>
           <Icon name="go-to-file" />
         </button>
@@ -97,6 +117,13 @@ export function Inspector(props: {
           <Icon name="close" />
         </button>
       </div>
+      {stopReqs.length > 0 && (
+        <div class="insp-banners">
+          {stopReqs.map((q) => (
+            <RequestBanner req={q} />
+          ))}
+        </div>
+      )}
       <nav class="tabs small" role="tablist" aria-label="Agent details" onKeyDown={onTablistKey}>
         {tabs.map(([id, label, icon, n]) => (
           <button

@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { AgentRef, ControlAction, DefRef, RunStatus, RunView, SkillRef, TaskRef } from '../shared/protocol';
+import type { AgentRef, DefRef, RunStatus, RunView, SkillRef, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
 import { RunNotifier, type RunNotice } from '../data/notify';
 import { fmtCostShort, fmtDuration } from '../shared/format';
@@ -15,6 +15,10 @@ import { SessionsHub } from './sessions';
 import { followTaskOutput } from './terminal';
 import { AgentsTree, TasksTree, type AgentNode, type TaskNode } from './tasks';
 import { RunsTree, agentNodeKey, type Node } from './tree';
+import type { RunAction } from './bridge';
+import { registerCompareCommands } from './compare';
+import { LibraryModel, registerLibraryCommands, restartArgs } from './library';
+import { registerRemoteCommands } from './remote';
 
 export function activate(ctx: vscode.ExtensionContext) {
   const cfg = () => vscode.workspace.getConfiguration('workflowLens');
@@ -218,6 +222,13 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand('workflowLens.showSessions', () => showPanel({ section: 'sessions' })),
     vscode.commands.registerCommand('workflowLens.showSpend', () => showPanel({ section: 'spend' })),
   );
+  // Block 5: the Library (scanned only while the dashboard shows it), Stop for tasks and agents, comparing runs.
+  const library = new LibraryModel(store, () => path.dirname(projectsDir()), projectsDir);
+  DashboardPanel.library = library;
+  ctx.subscriptions.push(library);
+  registerLibraryCommands(ctx, library, store, control);
+  registerRemoteCommands(ctx, store, control);
+  registerCompareCommands(ctx, store, (runIds) => showPanel({ section: 'runs', runId: runIds[0] }).compare(runIds));
   registerCodeCommands(ctx, code, () => showPanel({ section: 'code' }));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */
   const refOf = (arg?: Node | AgentNode | AgentRef): AgentRef | undefined => {
@@ -243,22 +254,25 @@ export function activate(ctx: vscode.ExtensionContext) {
     return pick?.ref;
   };
 
-  const manage = (action: ControlAction) => async (arg?: Node | RunView) => {
+  const manage = (action: RunAction) => async (arg?: Node | RunView) => {
     const run = runOf(arg) ?? (await pickRun(() => true));
     if (!run) return;
+    // Restart passes the args of the run's last launch again (they are in the session transcript).
+    const again = action === 'restart' ? restartArgs(store, run) : undefined;
     if (action === 'stop' || action === 'restart') {
       const msg =
         action === 'stop'
           ? `Stop workflow "${run.name}"? Running agents are interrupted; finished agents stay cached so it can be resumed later.`
           : `Restart workflow "${run.name}" from scratch? Cached results are not reused.`;
-      const ok = await vscode.window.showWarningMessage(msg, { modal: true }, action === 'stop' ? 'Stop' : 'Restart');
+      const verb = action === 'stop' ? 'Stop' : again?.tooLarge ? 'Restart Without Args' : 'Restart';
+      const ok = await vscode.window.showWarningMessage(msg, { modal: true, ...(again ? { detail: again.note } : {}) }, verb);
       if (!ok) return;
     }
     if (!run.scriptPath && action !== 'stop') {
       void vscode.window.showWarningMessage(`Workflow Lens: the script for "${run.name}" was not found, so it cannot be ${action}ed.`);
       return;
     }
-    await control.send(run, action);
+    await control.send(run, action, again?.args !== undefined ? { args: again.args } : {});
   };
 
   ctx.subscriptions.push(

@@ -98,6 +98,9 @@ export function RunPanel(props: {
           <button class="btn ghost" onClick={() => post({ type: 'revealRun', runId: r.runId })}>
             <Icon name="folder-opened" /> <span class="btn-label">Folder</span>
           </button>
+          <button class="btn ghost" onClick={() => post({ type: 'compareRuns', runId: r.runId })} title="Compare this run with another (the same workflow's runs first)">
+            <Icon name="diff" /> <span class="btn-label">Compare with…</span>
+          </button>
           <span class="grow" />
           <BridgeBadge bridge={props.bridge} />
         </div>
@@ -174,13 +177,16 @@ const REQ_TEXT: Record<ControlRequestState['state'], string> = {
   fallback: 'opened in the Claude chat — press Enter there to send',
 };
 
-function RequestBanner({ req }: { req: ControlRequestState }) {
+/** How a request's action is named on its banner. */
+const REQ_ACTION: Record<ControlRequestState['action'], string> = { stop: 'Stop', resume: 'Resume', restart: 'Restart', 'stop-task': 'Stop', run: 'Run' };
+
+export function RequestBanner({ req }: { req: ControlRequestState }) {
   const tone = req.state === 'done' ? 'ok' : req.state === 'failed' ? 'err' : req.state === 'fallback' ? 'warn' : 'run';
   const icon = req.state === 'done' ? 'pass' : req.state === 'failed' ? 'error' : req.state === 'fallback' ? 'comment-discussion' : 'loading~spin';
   return (
     <div class={`banner tone-${tone}`}>
       <Icon name={icon} />
-      <strong>{req.action[0].toUpperCase() + req.action.slice(1)}</strong>
+      <strong>{REQ_ACTION[req.action] ?? req.action}</strong>
       <span>{REQ_TEXT[req.state]}</span>
       {req.note && <span class="muted">— {req.note}</span>}
     </div>
