@@ -1,9 +1,11 @@
 // View model + host <-> webview message protocol. Pure types: imported by the host,
 // the data layer, the webview and the tests.
+import type { LibraryAction, LibraryView } from './library';
 
 export type RunStatus = 'running' | 'stalled' | 'completed' | 'stopped' | 'failed' | 'unknown';
 export type AgentStatus = 'queued' | 'running' | 'done' | 'cached' | 'failed' | 'stopped';
-export type ControlAction = 'stop' | 'resume' | 'restart';
+/** stop / resume / restart: a workflow run. stop-task: a background task or agent (TaskStop). run: a saved workflow. */
+export type ControlAction = 'stop' | 'resume' | 'restart' | 'stop-task' | 'run';
 
 export interface TokenUsage {
   input: number;
@@ -299,13 +301,20 @@ export interface AgentDetail extends AgentSummary {
 
 export interface ControlRequestState {
   id: string;
+  /** The run (stop / resume / restart), else ''. */
   runId: string;
   action: ControlAction;
+  /** The run's or saved workflow's name, or the task's label (display only). */
   workflowName: string;
   state: 'queued' | 'delivered' | 'done' | 'failed' | 'timeout' | 'fallback';
   note?: string;
   requestedAt: number;
   updatedAt: number;
+  /** stop-task: the session that started the task or agent, and its id. */
+  sessionId?: string;
+  taskId?: string;
+  /** run: the saved workflow's script. */
+  scriptPath?: string;
 }
 
 /**
@@ -677,7 +686,11 @@ export type HostToWebview =
   /** Skills, sent when they change (usage is computed by the webview from `state`, like the definitions'). */
   | { type: 'skills'; skills: SkillDefinition[]; projectScope: boolean }
   /** Reveal something chosen in the tree: a run (and agent), an agent, a task, a definition or a skill. */
-  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef };
+  | { type: 'select'; section?: Section; runId?: string; agentKey?: string; ref?: AgentRef; task?: TaskRef; def?: DefRef; skill?: SkillRef }
+  /** The Workflows section's Library (sent while it is shown, when it changes). */
+  | { type: 'library'; view: LibraryView }
+  /** Show the comparison of two runs (chosen with Compare with…). */
+  | { type: 'compare'; runIds: [string, string] };
 
 export type WebviewToHost =
   | { type: 'ready' }
@@ -707,7 +720,18 @@ export type WebviewToHost =
   | { type: 'defAction'; action: 'open' | 'delete'; id: string; source: DefSource; name: string }
   /** Skill management; the host re-resolves the skill (by id), validates its folder and confirms deletes itself. */
   | { type: 'skillAction'; action: 'new' | 'refresh' }
-  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string };
+  | { type: 'skillAction'; action: 'open' | 'reveal' | 'delete'; id: string; source: SkillSource; name: string }
+  /** Stop a running background command or Monitor, or a background agent (the host re-resolves it and confirms). */
+  | { type: 'stopTask'; sessionId: string; taskId: string }
+  | { type: 'stopAgent'; sessionId: string; agentId: string }
+  /** The Library is shown (the host scans and keeps it current) or hidden. */
+  | { type: 'libraryVisible'; visible: boolean }
+  /** A Library action on a script (by id; the host resolves it again in its own scan and confirms runs). */
+  | { type: 'libraryAction'; action: LibraryAction; scriptId: string; otherId?: string }
+  /** Pick a run to compare this one with (quick pick). */
+  | { type: 'compareRuns'; runId: string }
+  /** Open the diff editor on two runs' results or logs. */
+  | { type: 'diffRuns'; runIds: [string, string]; what: 'result' | 'logs' };
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

@@ -7,7 +7,8 @@
      and VS Code "Dark Modern" / "Light Modern" theme variables. Query params:
      ?run=<runId>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens
      &theme=dark|light&filter=all|active|finished&empty=1
-     &section=runs|tasks|agents|defs|skills&task=<taskId or description>&sagent=<agentId or label>&def=<subagent name>&skill=<skill name> -->
+     &section=runs|tasks|agents|defs|skills&task=<taskId or description>&sagent=<agentId or label>&def=<subagent name>&skill=<skill name>
+     &view=library&lib=<workflow name> (the Library, from the fixture's runs) &compare=1 (the run against another of the same workflow) -->
 <link rel="stylesheet" href="../dist/media/codicon.css">
 <link rel="stylesheet" href="../dist/webview.css">
 <style>
@@ -77,6 +78,24 @@
     runId: pickRun && pickRun.runId, agentKey: pickAgent ? pickAgent.key : null,
     filter: q.get('filter') || 'all', search: '', tab: q.get('tab') || 'timeline', inspectorTab: q.get('itab') || 'activity',
   };
+  // Block 5: the Library (synthesized from the fixture's runs) and comparing two runs.
+  if (q.get('view') === 'library') Object.assign(state, { runsView: 'library', libraryName: q.get('lib') || null });
+  const partner = q.get('compare') && pickRun ? runs.find((r) => r.runId !== pickRun.runId && r.name === pickRun.name) || runs.find((r) => r.runId !== pickRun.runId) : undefined;
+  if (partner) state.compare = [pickRun.runId, partner.runId];
+  const hex = (i) => i.toString(16).padStart(24, '0');
+  const libraryOf = (rs) => {
+    const groups = new Map();
+    rs.forEach((r, i) => {
+      const g = groups.get(r.name) || { name: r.name, description: r.description, scripts: [], runs: [], lastAt: 0 };
+      groups.set(r.name, g);
+      if (r.scriptPath) g.scripts.push({ id: hex(i + 1), source: 'session', path: r.scriptPath, display: r.scriptPath.replace(/^.*\/projects\//, '~/.claude/projects/'), name: r.name, mtime: r.startedAt, runId: r.runId, sessionId: r.sessionId, project: r.project });
+      g.runs.push({ runId: r.runId, sessionId: r.sessionId, scriptId: r.scriptPath ? hex(i + 1) : undefined, tracked: true, status: r.status, startedAt: r.startedAt, endedAt: r.endedAt, args: i % 3 === 0 ? '{"topic":"auth","depth":2}' : i % 3 === 1 ? '' : undefined });
+      g.lastAt = Math.max(g.lastAt, r.startedAt || 0);
+    });
+    const list = [...groups.values()];
+    if (list[0]) list[0].scripts.unshift({ id: hex(999), source: 'project', path: '/work/project/.claude/workflows/' + list[0].name + '.js', display: '.claude/workflows/' + list[0].name + '.js', name: list[0].name, mtime: Date.now() - 3600e3 });
+    return { groups: list, folders: ['.claude/workflows', '~/.claude/workflows'] };
+  };
   window.acquireVsCodeApi = () => ({
     getState: () => state,
     setState: (s) => { state = s; },
@@ -86,6 +105,7 @@
       if (m.type === 'ready') send({ type: 'skills', skills, projectScope: true });
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
       if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'session') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.sessionDetails || {})[`${m.ref.sessionId}/${m.ref.agentId}`] || null }), 10);
+      if (m.type === 'libraryVisible' && m.visible) setTimeout(() => send({ type: 'library', view: libraryOf(runs) }), 10);
       if (m.type === 'selectTask' && m.sessionId) setTimeout(() => send((fx.outputs || {})[`${m.sessionId}/${m.taskId}`] ? { type: 'taskOutput', ...fx.outputs[`${m.sessionId}/${m.taskId}`] } : { type: 'taskOutput', sessionId: m.sessionId, taskId: m.taskId, text: '', size: 0, truncated: false, error: 'No output file in the fixture.' }), 10);
     },
   });

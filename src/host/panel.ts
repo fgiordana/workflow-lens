@@ -16,6 +16,8 @@ import { parseDefRef } from '../shared/definitions';
 import type { DefinitionsModel } from './definitions';
 import { SKILL_ACTION_COMMAND, parseSkillAction } from '../shared/skills';
 import type { SkillsModel } from './skills';
+import type { LibraryModel } from './library';
+import { parseLibraryAction } from '../shared/library';
 
 export interface PanelSelect {
   section?: Section;
@@ -44,6 +46,8 @@ const RATE_WINDOW_MS = 30_000;
 
 export class DashboardPanel implements vscode.Disposable {
   static current?: DashboardPanel;
+  /** The Workflows section's Library (set once at activation). */
+  static library?: LibraryModel;
   private readonly panel: vscode.WebviewPanel;
   private readonly disposables: vscode.Disposable[] = [];
   private selected?: AgentRef;
@@ -67,6 +71,10 @@ export class DashboardPanel implements vscode.Disposable {
   private samples: Array<{ t: number; size: number }> = [];
   /** The Requests tab's agent: its transcript is read only while the tab is open. */
   private requests?: { ref: AgentRef; reader: RequestsReader; limit: number; last: string; prices: unknown; timer?: NodeJS.Timeout };
+  /** The Library is shown in the webview; the last view sent. */
+  private libraryShown = false;
+  private lastLibraryJson = '';
+  private pendingCompare?: [string, string];
 
   static show(ctx: vscode.ExtensionContext, store: WorkflowStore, control: ControlClient, defs: DefinitionsModel, skills: SkillsModel, roots: vscode.Uri[], select?: PanelSelect) {
     if (DashboardPanel.current) {
@@ -100,6 +108,12 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
+    const library = DashboardPanel.library;
+    if (library) {
+      this.disposables.push(library.onDidChange(() => this.sendLibrary(false)), { dispose: () => library.setVisible(false) });
+      // The Library is scanned only while it is on screen (not while the panel is behind another tab).
+      this.panel.onDidChangeViewState((e) => library.setVisible(this.libraryShown && e.webviewPanel.visible), null, this.disposables);
+    }
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((e) => {
         // showCost, pricing, taskOutputTailKB, … (the store also emits 'change' when it re-prices).
@@ -123,6 +137,25 @@ export class DashboardPanel implements vscode.Disposable {
       return;
     }
     this.post({ type: 'select', ...sel });
+  }
+
+  /** Shows the comparison of two runs. */
+  compare(runIds: [string, string]) {
+    if (!this.ready) {
+      this.pendingCompare = runIds;
+      return;
+    }
+    this.post({ type: 'compare', runIds });
+  }
+
+  /** The Library, while the webview shows it, when it changed. */
+  private sendLibrary(force: boolean) {
+    const view = this.libraryShown ? DashboardPanel.library?.view() : undefined;
+    if (!this.ready || !view) return;
+    const json = JSON.stringify(view);
+    if (!force && json === this.lastLibraryJson) return;
+    this.lastLibraryJson = json;
+    this.post({ type: 'library', view });
   }
 
   private onStoreChange = () => this.scheduleState(300);
@@ -382,6 +415,11 @@ export class DashboardPanel implements vscode.Disposable {
           this.post({ type: 'select', ...this.pendingSelect });
           this.pendingSelect = undefined;
         }
+        if (this.pendingCompare) {
+          this.post({ type: 'compare', runIds: this.pendingCompare });
+          this.pendingCompare = undefined;
+        }
+        this.sendLibrary(true);
         break;
       case 'selectRun': {
         const id = typeof m.runId === 'string' && RUN_ID_RE.test(m.runId) ? m.runId : undefined;
@@ -499,6 +537,42 @@ export class DashboardPanel implements vscode.Disposable {
         const a = parseSkillAction(m);
         if (!a) void vscode.window.showWarningMessage('Workflow Lens: that skill reference is not valid; nothing was done.');
         else void vscode.commands.executeCommand(SKILL_ACTION_COMMAND[a.action], 'ref' in a ? a.ref : undefined);
+        break;
+      }
+      // Block 5: stop tasks and agents, the Library, comparing runs. Only validated ids go on; the
+      // commands resolve them again (store, latest Library scan) and confirm.
+      case 'stopTask': {
+        const ref = parseTaskRef(m);
+        if (ref) void vscode.commands.executeCommand('workflowLens.stopTask', ref);
+        break;
+      }
+      case 'stopAgent': {
+        const ref = parseAgentRef({ scope: 'session', sessionId: (m as { sessionId?: unknown }).sessionId, agentId: (m as { agentId?: unknown }).agentId });
+        if (ref) void vscode.commands.executeCommand('workflowLens.stopAgent', ref);
+        break;
+      }
+      case 'libraryVisible': {
+        const lib = DashboardPanel.library;
+        const on = m.visible === true;
+        this.libraryShown = false;
+        lib?.setVisible(on && this.panel.visible); // scans when it becomes visible
+        this.libraryShown = on;
+        this.sendLibrary(true);
+        break;
+      }
+      case 'libraryAction': {
+        const a = parseLibraryAction(m);
+        if (a) void vscode.commands.executeCommand('workflowLens.libraryAction', a.action, a.scriptId, a.otherId);
+        break;
+      }
+      case 'compareRuns':
+        if (run) void vscode.commands.executeCommand('workflowLens.compareRuns', run.runId);
+        break;
+      case 'diffRuns': {
+        const ids = (m as { runIds?: unknown }).runIds;
+        if (Array.isArray(ids) && ids.length === 2 && ids.every((x) => typeof x === 'string' && RUN_ID_RE.test(x)) && (m.what === 'result' || m.what === 'logs')) {
+          void vscode.commands.executeCommand('workflowLens.diffRuns', ids[0], ids[1], m.what);
+        }
         break;
       }
     }

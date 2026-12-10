@@ -63,7 +63,7 @@ import { TrackedTail, UNUSED_LINE_PREFIXES, type ReadBudget } from './jsonl';
 import { liveSessions, type LiveSession } from './live';
 import { parseScriptMeta, type ScriptMeta } from './scriptmeta';
 import { SessionRecord, readSmallJson, type ReadJob, type SessionAgent } from './session';
-import { TASK_ID_RE, checkTaskOutputPath, taskView } from './tasks';
+import { TASK_ID_RE, checkTaskOutputPath, taskView, type RunArgs } from './tasks';
 
 export { parseScriptMeta, type ScriptMeta } from './scriptmeta';
 export { AGENT_ID_RE, RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE };
@@ -1355,6 +1355,15 @@ export class WorkflowStore extends EventEmitter {
     if (run.result !== undefined) out.result = run.result;
     if ((out.result !== undefined || out.logs.length) && this.runs.get(runId)?.final?.truncated === true) out.truncated = true;
     return out;
+  }
+
+  /**
+   * The args a run was launched with, from the Workflow calls in its session's transcript (see
+   * BackgroundTaskTracker.runArgsOf): undefined when no launch of it was read.
+   */
+  getRunArgs(runId: string): RunArgs | undefined {
+    const rec = this.runs.get(runId);
+    return rec ? this.sessions.get(rec.sessionId)?.tracker.runArgsOf(runId) : undefined;
   }
 
   /** A session agent (standalone or nested) by id. */
