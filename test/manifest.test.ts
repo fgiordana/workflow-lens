@@ -98,3 +98,69 @@ test('package: the .vsix ships every bridge script the installer copies (and the
   assert.equal(pkg.main, './dist/extension.js');
   assert.ok(shipped('dist/webview.js') && shipped('media/activity.svg'));
 });
+
+/** Evaluates the `when` clauses package.json uses on tree items: `&&` of `view ==`, `viewItem ==`, `viewItem =~ /re/`, `false`. */
+function whenMatches(when: string, ctx: { view: string; viewItem: string }): boolean {
+  return when.split('&&').every((raw) => {
+    const term = raw.trim();
+    let m: RegExpMatchArray | null;
+    if (term === 'false') return false;
+    if ((m = term.match(/^(view|viewItem) == ([\w.:-]+)$/))) return ctx[m[1] as 'view' | 'viewItem'] === m[2];
+    if ((m = term.match(/^viewItem =~ \/(.+)\/([a-z]*)$/))) return new RegExp(m[1], m[2]).test(ctx.viewItem);
+    throw new Error(`unsupported when clause term: ${term}`);
+  });
+}
+
+test('package: tree item menus show for the context values the trees set (and every entry shows somewhere)', () => {
+  const entries = pkg.contributes.menus['view/item/context'] as Array<{ command: string; when: string; group: string }>;
+  const shown = (view: string, viewItem: string) =>
+    entries
+      .filter((e) => whenMatches(e.when, { view: `workflowLens.${view}`, viewItem }))
+      .map((e) => `${e.command.replace('workflowLens.', '')}@${e.group}`)
+      .sort();
+  const used = new Set<string>();
+  const expect = (view: string, viewItem: string, want: string[]) => {
+    const got = shown(view, viewItem);
+    assert.deepEqual(got, [...want].sort(), `${view} / ${viewItem}`);
+    for (const g of got) used.add(`${view}:${g}`);
+  };
+  // Workflows
+  const runOpen = ['showRun@inline@2', 'showRun@1_open@1', 'openScript@1_open@2', 'openJournal@1_open@3', 'revealRun@1_open@4', 'compareRuns@1_open@5', 'resumeRun@2_manage@2', 'restartRun@2_manage@3'];
+  expect('runs', 'run:active', [...runOpen, 'stopRun@inline@1', 'stopRun@2_manage@1']);
+  expect('runs', 'run:inactive', [...runOpen, 'resumeRun@inline@1']);
+  expect('runs', 'agent', ['openTranscript@inline@1', 'openTranscript@1_open@1']);
+  expect('runs', 'phase', []);
+  // Background tasks: task:<running|done>:<kind>; Kill process… only for shell commands
+  const taskOpen = ['openTaskOutput@inline@1', 'showTask@inline@2', 'showTask@1_open@1', 'openTaskOutput@1_open@2', 'followTaskOutput@1_open@3'];
+  expect('tasks', 'task:running:bash', [...taskOpen, 'stopTask@2_manage@1', 'killTask@2_manage@2']);
+  expect('tasks', 'task:running:monitor', [...taskOpen, 'stopTask@2_manage@1']);
+  expect('tasks', 'task:running:other', [...taskOpen, 'stopTask@2_manage@1']);
+  expect('tasks', 'task:done:bash', [...taskOpen, 'killTask@2_manage@2']);
+  expect('tasks', 'task:done:monitor', taskOpen);
+  expect('tasks', 'session', []);
+  // Agents: agent:standalone[:running]; Stop only for a running background agent
+  const agentOpen = ['openTranscript@inline@1', 'showAgent@inline@2', 'showAgent@1_open@1', 'openTranscript@1_open@2'];
+  expect('agents', 'agent:standalone', agentOpen);
+  expect('agents', 'agent:standalone:running', [...agentOpen, 'stopAgent@2_manage@1']);
+  expect('agents', 'session', []);
+  // Subagents and skills
+  expect('definitions', 'def:editable', ['openAgentDefinition@inline@1', 'deleteAgentDefinition@inline@2', 'showDefinition@1_open@1', 'openAgentDefinition@1_open@2', 'deleteAgentDefinition@2_manage@1']);
+  expect('definitions', 'def:readonly', ['openAgentDefinition@inline@1', 'showDefinition@1_open@1', 'openAgentDefinition@1_open@2']);
+  expect('definitions', 'def:builtin', ['showDefinition@inline@1', 'showDefinition@1_open@1']);
+  expect('definitions', 'defs-group:project', ['newAgentDefinition@inline@1']);
+  expect('definitions', 'defs-group:user', ['newAgentDefinition@inline@1']);
+  expect('skills', 'skill:editable', ['openSkill@inline@1', 'deleteSkill@inline@2', 'showSkill@1_open@1', 'openSkill@1_open@2', 'revealSkill@1_open@3', 'deleteSkill@2_manage@1']);
+  expect('skills', 'skill:readonly', ['openSkill@inline@1', 'showSkill@1_open@1', 'openSkill@1_open@2', 'revealSkill@1_open@3']);
+  expect('skills', 'skill:listed', ['showSkill@inline@1', 'showSkill@1_open@1']);
+  expect('skills', 'skills-group:project', ['newSkill@inline@1']);
+  expect('skills', 'skills-group:user', ['newSkill@inline@1']);
+  // every entry shows for at least one of these
+  for (const e of entries) {
+    const view = e.when.match(/view == workflowLens\.(\w+)/)?.[1];
+    assert.ok(view && used.has(`${view}:${e.command.replace('workflowLens.', '')}@${e.group}`), `menu entry ${e.command} (${e.when}) shows for none of the context values`);
+  }
+  // the trees set these context values
+  const tasks = read('src/host/tasks.ts');
+  assert.ok(tasks.includes("item.contextValue = `task:${t.status === 'running' ? 'running' : 'done'}:${t.kind}`;"));
+  assert.ok(tasks.includes("item.contextValue = stopAgentProblem(a) ? 'agent:standalone' : 'agent:standalone:running';"));
+});

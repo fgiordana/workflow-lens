@@ -24,22 +24,43 @@ export function stopTaskProblem(t: Pick<BackgroundTaskView, 'id' | 'status'> | u
   return '';
 }
 
-/** Why an agent cannot be stopped from here, or ''. */
-export function stopAgentProblem(a: (Pick<StandaloneAgentView, 'agentId' | 'status' | 'background'> & { parentAgentId?: string }) | undefined): string {
+/**
+ * Why an agent cannot be stopped from here, or ''. A background agent that another agent of the
+ * session started can be stopped too: Claude Code keeps background tasks per session (its TaskStop
+ * says it stops "a running background task by ID for this session"), and it lets the main session
+ * stop any of them ("The main session, the user or the agent itself can stop task …").
+ */
+export function stopAgentProblem(a: Pick<StandaloneAgentView, 'agentId' | 'status' | 'background'> | undefined): string {
   if (!a) return 'that agent is no longer known';
   if (!a.background) return 'it is a foreground agent: Claude is waiting for it, so stop it in Claude Code (Esc)';
-  // The session's Claude is asked to stop an agent it started; one started by a subagent may not be known to it.
-  if (a.parentAgentId) return 'another agent started it, not the session itself, so the session may not be able to stop it: stop it in Claude Code'
   if (a.status !== 'running') return `the agent is not running (${a.status})`;
   if (!STOPPABLE_AGENT_RE.test(a.agentId)) return `its id (${clip(a.agentId, 40)}) is not one TaskStop takes`;
   return '';
 }
 
 /**
+ * Why "Kill process…" cannot be offered for a task, or ''. Only background shell commands: their
+ * processes write the output file as their stdout and stderr, which is how they are found. A
+ * Monitor's output is piped into Claude Code, which writes the file itself.
+ */
+export function killTaskProblem(t: Pick<BackgroundTaskView, 'kind' | 'outputSize'> | undefined): string {
+  if (!t) return 'that background task is no longer known';
+  if (t.kind === 'monitor') return "a Monitor's output goes through Claude Code, which writes the output file itself, so its process cannot be found from the file: use Stop";
+  if (t.kind !== 'bash') return 'only background shell commands can be killed this way';
+  if (t.outputSize === undefined) return 'its output file is not known or no longer exists';
+  return '';
+}
+
+/**
  * Text for a non-modal VS Code notification. Notifications render `[label](command:…)` as a
  * clickable link, and names, task commands, paths and error texts can come from transcripts or
- * workspace files: control characters become spaces and `](` is broken up, so no link can form.
+ * workspace files: control characters become spaces, bidirectional and zero-width formatting
+ * characters are dropped (they can make text read differently than it is), and `](` is broken
+ * up, so no link can form.
  */
 export function plainNotice(s: string): string {
-  return String(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\]\(/g, '] (');
+  return String(s)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+    .replace(/[\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    .replace(/\]\(/g, '] (');
 }

@@ -764,7 +764,7 @@ export function instruction(reqs, ackScript) {
     if (q.action === 'stop-task') {
       lines.push(
         BG_AGENT_RE.test(q.taskId)
-          ? `${n} STOP the background agent "${q.taskId}" that this session started: call TaskStop with task_id "${q.taskId}".`
+          ? `${n} STOP the background agent "${q.taskId}" of this session (started by you, or by another agent in this session: your TaskStop stops either): call TaskStop with task_id "${q.taskId}".`
           : `${n} STOP the background task "${q.taskId}" (a shell command or Monitor that this session started): call TaskStop with task_id "${q.taskId}".`,
       );
     }

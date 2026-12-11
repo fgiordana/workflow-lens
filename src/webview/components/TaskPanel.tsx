@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentRef, BackgroundTaskView, ControlRequestState, SessionView, TaskEvent } from '../../shared/protocol';
-import { stopTaskProblem } from '../../shared/remote';
+import { killTaskProblem, stopTaskProblem } from '../../shared/remote';
 import { RequestBanner } from './RunPanel';
 import { findMatches, parseAnsi } from '../../shared/ansi';
 import { fmtAgo, fmtBytes, fmtClock, fmtDuration } from '../../shared/format';
@@ -71,6 +71,7 @@ export function TaskPanel(props: {
   const lastWrite = mtime !== undefined && t.outputSize !== undefined ? Math.max(0, now - mtime) : undefined;
   const quiet = t.status === 'running' && lastWrite !== undefined && lastWrite > QUIET_MS;
   const stopProblem = stopTaskProblem(t);
+  const killProblem = killTaskProblem(t);
   const stopReqs = (props.requests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === t.id && q.sessionId === t.sessionId && now - q.updatedAt < 120_000);
   return (
     <section class="run">
@@ -114,6 +115,20 @@ export function TaskPanel(props: {
               title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : 'Ask the session that started it to stop it (TaskStop, through the hook bridge); confirms first'}
             >
               <Icon name="debug-stop" /> Stop
+            </button>
+          )}
+          {t.kind === 'bash' && (
+            <button
+              class="btn danger"
+              disabled={!!killProblem}
+              onClick={() => post({ type: 'killTask', ...ref })}
+              title={
+                killProblem
+                  ? `Cannot kill it from here: ${killProblem}`
+                  : 'End the processes that write this command’s output file (SIGTERM, then SIGKILL if you confirm), without Claude Code: works when its session is closed or the bridge is off. Lists them and confirms first'
+              }
+            >
+              <Icon name="zap" /> <span class="btn-label">Kill process…</span>
             </button>
           )}
           <button class="btn" disabled={t.outputSize === undefined} onClick={() => post({ type: 'openTaskOutput', ...ref })} title="Open the output file in an editor">
