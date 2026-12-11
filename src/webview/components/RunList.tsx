@@ -2,9 +2,11 @@ import type { RunView } from '../../shared/protocol';
 import { fmtDuration, fmtTokens } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
+import { inSession, type SessionFilterInfo } from '../sessionFilter';
 import type { UiState } from '../vscode';
 import { Dot, RUN_STATUS } from './common';
 import { CostBadge } from './Cost';
+import { SessionFilterChip, SessionFilterEmpty } from './SessionFilter';
 import { ListControls } from './Sidebar';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
@@ -13,6 +15,7 @@ export function filterRuns(runs: RunView[], ui: UiState) {
   const q = ui.search.trim().toLowerCase();
   return runs.filter(
     (r) =>
+      inSession(ui.sessionFilter, r.sessionId) &&
       (ui.filter === 'all' || (ui.filter === 'active' ? isActive(r) : !isActive(r))) &&
       (!q || r.name.toLowerCase().includes(q) || r.runId.includes(q) || (r.description ?? '').toLowerCase().includes(q)),
   );
@@ -27,10 +30,14 @@ export function RunList(props: {
   /** Ctrl/Cmd+click on a card: compare it with the selected run; `compare` marks the run compared with. */
   onCompare?: (id: string) => void;
   compare?: string;
+  /** The session the list is filtered to (ui.sessionFilter), resolved. */
+  sessionFilter?: SessionFilterInfo | null;
 }) {
-  const { runs, ui, now } = props;
+  const { ui, now } = props;
+  const runs = props.runs.filter((r) => inSession(ui.sessionFilter, r.sessionId));
   const shown = filterRuns(runs, ui);
   const counts = { active: runs.filter(isActive).length, finished: runs.filter((r) => !isActive(r)).length, all: runs.length };
+  const clear = () => props.onUi({ sessionFilter: null });
   const listbox = useListbox({
     prefix: 'run',
     label: 'Workflow runs',
@@ -41,6 +48,7 @@ export function RunList(props: {
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter runs" onUi={props.onUi} />
+      <SessionFilterChip f={props.sessionFilter} onClear={clear} />
       {shown.length ? (
         <div class="run-list" {...listbox}>
           {shown.map((r) => (
@@ -57,7 +65,11 @@ export function RunList(props: {
         </div>
       ) : (
         <div class="run-list">
-          <div class="muted pad">{runs.length ? 'No runs match.' : 'No workflow runs yet.'}</div>
+          {props.sessionFilter && !runs.length ? (
+            <SessionFilterEmpty f={props.sessionFilter} what="runs" onClear={clear} />
+          ) : (
+            <div class="muted pad">{runs.length ? 'No runs match.' : 'No workflow runs yet.'}</div>
+          )}
         </div>
       )}
     </>

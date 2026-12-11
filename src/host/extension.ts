@@ -8,6 +8,8 @@ import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
 import { CodeController, registerCodeCommands } from './code';
+import { WindowWorktrees } from './windowWorktree';
+import { windowWorktreeLabel } from '../shared/windowWorktree';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
 import { SkillsModel, SkillsTree, registerSkillCommands } from './skills';
@@ -78,6 +80,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   // The Code section (pull requests and commits, worktrees, storage): works only while it shows.
   const code = new CodeController(store, { projectsDir, workspaceFolders: () => vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [] });
   ctx.subscriptions.push(code);
+  // Whether this window is a linked git worktree (the sidebar header and the status bar tooltip say so).
+  const windowWorktrees = new WindowWorktrees();
+  ctx.subscriptions.push(windowWorktrees);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
   ctx.subscriptions.push(view, tasksView, agentsView, defsView, defs, skillsView, skills, status, control, { dispose: () => store.dispose() });
@@ -109,6 +114,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   store.on('change', onChange);
   // Request states and the bridge's health (settings files changed, install, update).
   ctx.subscriptions.push(control.onDidChange(() => updateStatusBar(store.getSnapshot())));
+  ctx.subscriptions.push(windowWorktrees.onDidChange(() => updateStatusBar(store.getSnapshot())));
   store.start();
   onChange();
   // Elapsed times in the trees tick while something runs.
@@ -160,6 +166,12 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (bridge.warning) {
       md.appendMarkdown(`\n${bridge.state === 'installed' ? '---\n\n' : ''}$(info) `);
       md.appendText(`Hook bridge: ${bridge.warning}.`);
+      md.appendMarkdown('\n');
+    }
+    const wts = windowWorktrees.views();
+    if (wts.length) {
+      md.appendMarkdown('\n---\n\n$(git-branch) ');
+      md.appendText(`This window: ${wts.map(windowWorktreeLabel).join('; ')}`);
       md.appendMarkdown('\n');
     }
     md.isTrusted = { enabledCommands: ['workflowLens.installBridge'] };

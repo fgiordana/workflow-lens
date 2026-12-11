@@ -12,6 +12,7 @@ import { applyListingDelta, newListing, type AgentListing } from './definitions'
 import { SkillTracker, applySkillListing, newSkillListing, type SkillListing } from './skills';
 import { TrackedTail, UNUSED_LINE_PREFIXES, type ReadBudget } from './jsonl';
 import { BackgroundTaskTracker, checkTaskOutputPath } from './tasks';
+import { PrTracker } from './prTracker';
 
 export type { ReadBudget } from './jsonl';
 
@@ -41,6 +42,7 @@ export const SESSION_PREFILTER = [
   '"content":"<command-', // a /command the user typed (or a skill attached to the prompt)
   '"text":"<command-', // (the same after a local-command caveat)
   '"isMeta":true', // the skill body a command loaded
+  '"type":"pr-link"', // a pull request Claude Code linked to the session (the PR chips)
 ];
 
 /** Agent metadata files are a few hundred bytes; anything much larger is not one. */
@@ -96,6 +98,8 @@ export class SessionRecord {
   skillListing?: SkillListing;
   /** Skills the main conversation loaded. */
   readonly skills = new SkillTracker();
+  /** Pull requests Claude Code linked to the session (its `pr-link` records, also written for the PRs it creates). */
+  readonly prs = new PrTracker();
   lastAt?: number;
   private _model?: string;
   private subagentsMtime = -1;
@@ -180,6 +184,7 @@ export class SessionRecord {
     if (!e || typeof e !== 'object') return false;
     const at = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : NaN;
     if (isFinite(at) && (this.lastAt === undefined || at > this.lastAt)) this.lastAt = at;
+    if (e.type === 'pr-link') return this.prs.ingest(e);
     if (e.type === 'ai-title' && typeof e.aiTitle === 'string' && e.aiTitle.trim()) {
       this.title = e.aiTitle.trim().slice(0, 200);
       return true;

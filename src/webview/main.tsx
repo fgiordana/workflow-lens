@@ -26,7 +26,8 @@ import { findDef, usageByAgentType, withUsage } from '../shared/definitions';
 import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../shared/skills';
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
-import { CodeList, CodeMain, codeTotal, receiveCode, useCodeStore } from './components/Code';
+import type { WindowWorktreeView } from '../shared/windowWorktree';
+import { CodeList, CodeMain, codeTotal, codeUiOf, receiveCode, useCodeStore } from './components/Code';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
 import { DefinitionList, DefinitionPanel, DefinitionsOverview, defForType } from './components/Definitions';
@@ -46,6 +47,7 @@ import { SpendPanel, SpendSide } from './components/Spend';
 import { CompareView } from './components/CompareView';
 import { LibraryList, LibraryOverview, LibraryPanel, RunsViewTabs } from './components/Library';
 import { loadUiState, post, saveUiState, type UiState } from './vscode';
+import { firstSessionSection, inSession, keepsSessionFilter, sessionFilterInfo, showSessionItems } from './sessionFilter';
 import './styles.css';
 
 const isRunActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
@@ -72,6 +74,7 @@ function App() {
   const [health, setHealth] = useState<HealthView | null>(null);
   const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
+  const [windowWorktrees, setWindowWorktrees] = useState<WindowWorktreeView[]>([]);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const code = useCodeStore();
   const appRef = useRef<HTMLDivElement>(null);
@@ -81,10 +84,14 @@ function App() {
   const [liveView, setLiveView] = useState<SessionsView | null>(null);
   const [spendView, setSpendView] = useState<SpendView | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
+  // The latest runs, for setUi (a link to a run of another session leaves the session filter).
+  const runsRef = useRef<RunView[]>([]);
+  runsRef.current = runs ?? [];
 
   const setUi = useCallback((p: Partial<UiState>) => {
     setUiRaw((u) => {
       const next = { ...u, ...p };
+      if (next.sessionFilter && !('sessionFilter' in p) && !keepsSessionFilter(p, next.sessionFilter, runsRef.current)) next.sessionFilter = null;
       saveUiState(next);
       return next;
     });
@@ -104,6 +111,7 @@ function App() {
         setBridge(m.bridge);
         setShowCost(m.showCost !== false);
         setSkew(m.now - Date.now());
+        setWindowWorktrees(Array.isArray(m.windowWorktrees) ? m.windowWorktrees : []);
       } else if (m.type === 'agentDetail') {
         setDetail({ ref: m.ref, detail: m.detail });
       } else if (m.type === 'runOutput') {
@@ -170,7 +178,9 @@ function App() {
 
   // What the host should send: the inspected agent and the selected task of the current section.
   const visibleRuns = runs ? filterRuns(runs, ui) : [];
-  const run = runs ? (runs.find((r) => r.runId === ui.runId) ?? visibleRuns[0] ?? runs[0]) : undefined;
+  // With a session filter, only that session's runs can be the shown one.
+  const runPool = runs ? runs.filter((r) => inSession(ui.sessionFilter, r.sessionId)) : [];
+  const run = runs ? (runPool.find((r) => r.runId === ui.runId) ?? visibleRuns[0] ?? runPool[0]) : undefined;
   const inspectingRun = ui.section === 'runs' && !!run && !!ui.agentKey && run.runId === ui.runId;
   // The shown run's logs and result are not in `state`: the host sends them for this run only.
   const shownRunId = ui.section === 'runs' ? (run?.runId ?? null) : null;
@@ -204,6 +214,7 @@ function App() {
       else if (ui.section === 'defs' && ui.def) setUi({ def: null });
       else if (ui.section === 'skills' && ui.skill) setUi({ skill: null });
       else if (ui.section === 'sessions' && ui.liveSession) setUi({ liveSession: null });
+      else if ((ui.section === 'agents' || ui.section === 'tasks' || (ui.section === 'runs' && ui.runsView !== 'library')) && ui.sessionFilter) setUi({ sessionFilter: null });
       else if (ui.section === 'health') {
         const h = healthUi(ui);
         const key = h.tab === 'problems' ? 'problem' : h.tab === 'hooks' ? 'hook' : 'server';
@@ -212,7 +223,7 @@ function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.health, ui.compare, ui.runsView, setUi]);
+  }, [ui.section, ui.agentKey, ui.agentRef, ui.task, ui.def, ui.skill, ui.liveSession, ui.health, ui.compare, ui.runsView, ui.sessionFilter, setUi]);
 
   // Subagent usage comes from the agents in `state`, so the definitions message stays rare.
   const usage = useMemo(() => usageByAgentType(agents, runs ?? []), [agents, runs]);
@@ -252,6 +263,16 @@ function App() {
     code: codeTotal(code),
   };
   const showSkill = (skill: SkillRef) => setUi({ section: 'skills', skill });
+  // The session filter of the Workflows, Agents and Tasks lists, and the session pull requests (chips).
+  const sessionFilter = sessionFilterInfo(ui.sessionFilter, { sessions, runs, agents, tasks, titles: (id) => findLiveSession(liveView, id)?.title });
+  const prsBySession = new Map(sessions.map((s) => [s.sessionId, s.prs]));
+  const prsOf = (id: string) => prsBySession.get(id);
+  // A session's worktree: its row in the Code section's Worktrees tab (the id comes from the host's own scan).
+  const showWorktree = (id: string) => setUi({ section: 'code', code: { ...codeUiOf(ui), tab: 'worktrees', worktree: id } });
+  const sessionItems = (id: string) => {
+    const sec = firstSessionSection(id, { runs, agents, tasks });
+    return sec ? () => setUi(showSessionItems(sec, id, runs)) : undefined;
+  };
   const showType = (type: string) => {
     const def = defForType(defs, type);
     if (def) setUi({ section: 'defs', def });
@@ -310,7 +331,7 @@ function App() {
     );
   } else if (ui.section === 'tasks') {
     const task = ui.task ? tasks.find((t) => t.sessionId === ui.task!.sessionId && t.id === ui.task!.taskId) : undefined;
-    list = <TaskList tasks={tasks} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(t) => setUi({ task: t })} />;
+    list = <TaskList tasks={tasks} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(t) => setUi({ task: t })} sessionFilter={sessionFilter} />;
     main = task ? (
       <TaskPanel
         task={task}
@@ -330,7 +351,7 @@ function App() {
       </Empty>
     );
   } else if (ui.section === 'agents') {
-    list = <AgentList agents={agents} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(ref) => setUi({ agentRef: ref })} />;
+    list = <AgentList agents={agents} sessions={sessions} ui={ui} now={clock} onUi={setUi} onSelect={(ref) => setUi({ agentRef: ref })} sessionFilter={sessionFilter} />;
     main = ui.agentRef ? (
       inspector(true, () => setUi({ agentRef: null }))
     ) : agents.length ? (
@@ -342,7 +363,7 @@ function App() {
     );
   } else if (ui.section === 'sessions') {
     const sel = findLiveSession(liveView, ui.liveSession);
-    list = <LiveSessionList view={liveView} ui={ui} now={clock} onUi={setUi} onSelect={(id) => setUi({ liveSession: id })} />;
+    list = <LiveSessionList view={liveView} ui={ui} now={clock} onUi={setUi} onSelect={(id) => setUi({ liveSession: id })} prsOf={prsOf} onWorktree={showWorktree} />;
     main = sel ? (
       <LiveSessionPanel
         session={sel}
@@ -355,6 +376,9 @@ function App() {
         onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
         onTask={(task) => setUi({ section: 'tasks', task })}
+        prs={prsOf(sel.sessionId)}
+        onShow={(sec) => setUi(showSessionItems(sec, sel.sessionId, runs))}
+        onWorktree={showWorktree}
       />
     ) : (
       <LiveSessionsOverview
@@ -364,6 +388,8 @@ function App() {
         onUi={setUi}
         onSelect={(id) => setUi({ liveSession: id })}
         missing={!!ui.liveSession && !!liveView?.closed}
+        prsOf={prsOf}
+        onWorktree={showWorktree}
       />
     );
   } else if (ui.section === 'spend') {
@@ -376,6 +402,7 @@ function App() {
         onSession={(id) => setUi({ section: 'sessions', liveSession: id })}
         knownRun={(id) => runs.some((r) => r.runId === id)}
         onRun={(runId) => setUi({ section: 'runs', runId, agentKey: null, tab: 'timeline', runsView: 'runs', compare: null })}
+        sessionItems={sessionItems}
       />
     );
   } else if (ui.section === 'health') {
@@ -396,6 +423,7 @@ function App() {
         sessions={sessions}
         onRun={(runId, agentKey) => setUi({ section: 'runs', runId, agentKey: agentKey ?? null, tab: 'timeline', runsView: 'runs', compare: null })}
         onAgent={(ref) => setUi({ section: 'agents', agentRef: ref })}
+        onSession={(id) => setUi({ section: 'sessions', liveSession: id })}
       />
     );
   } else if (ui.runsView === 'library') {
@@ -425,7 +453,7 @@ function App() {
     list = (
       <>
         <RunsViewTabs view="runs" onView={(v) => setUi({ runsView: v })} />
-        <RunList runs={runs} ui={{ ...ui, runId: ida }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null, compare: null })} compare={idb} onCompare={(id) => id !== ida && setUi({ compare: [ida, id] })} />
+        <RunList runs={runs} ui={{ ...ui, runId: ida }} now={clock} onUi={setUi} onSelect={(id) => setUi({ runId: id, agentKey: null, compare: null })} compare={idb} onCompare={(id) => id !== ida && setUi({ compare: [ida, id] })} sessionFilter={sessionFilter} />
       </>
     );
     main = (
@@ -449,6 +477,7 @@ function App() {
           onUi={setUi}
           onSelect={(id) => setUi({ runId: id, agentKey: null, compare: null })}
           onCompare={(id) => run && id !== run.runId && setUi({ runId: run.runId, compare: [run.runId, id], agentKey: null })}
+          sessionFilter={sessionFilter}
         />
       </>
     );
@@ -468,6 +497,10 @@ function App() {
         />
         {inspectingRun && inspector(false, () => setUi({ agentKey: null }))}
       </>
+    ) : sessionFilter ? (
+      <Empty icon="type-hierarchy" title={`No workflows in ${sessionFilter.title}`}>
+        The list is filtered to one session (clear the filter at the top of the list, or press Esc).
+      </Empty>
     ) : (
       <Empty icon="type-hierarchy" title="No workflows yet">
         Runs appear here as soon as Claude starts a workflow in this workspace.
@@ -483,7 +516,7 @@ function App() {
         style={ui.sidebarWidth ? { '--sidebar-w': `${clampSidebarWidth(ui.sidebarWidth, window.innerWidth)}px` } : undefined}
       >
         <aside class="sidebar" aria-label="Workflow Lens">
-          <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} />
+          <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} worktrees={windowWorktrees} />
           {list}
           <SidebarResizer appRef={appRef} width={ui.sidebarWidth} onWidth={(w) => setUi({ sidebarWidth: w })} />
         </aside>

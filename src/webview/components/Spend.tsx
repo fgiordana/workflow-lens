@@ -1,4 +1,4 @@
-import { Fragment } from 'preact';
+import { Fragment, type ComponentChildren } from 'preact';
 import type { BudgetStatus, SpendDay, SpendItemRow, SpendKind, SpendRange, SpendRow, SpendView } from '../../shared/spend';
 import { KIND_LABEL, SPEND_RANGES } from '../../shared/spend';
 import { fmtBytes, fmtCost, fmtTokens, fmtUsd } from '../../shared/format';
@@ -154,6 +154,8 @@ export function SpendPanel(props: {
   /** The run is in this workspace's history (it can be shown in the Workflows section). */
   knownRun: (runId: string) => boolean;
   onRun: (runId: string) => void;
+  /** Shows a session's workflows (or agents, or tasks) as a filtered list: undefined when it has none in this workspace. */
+  sessionItems?: (sessionId: string) => (() => void) | undefined;
 }) {
   const { view: v, ui } = props;
   const showCost = useShowCost();
@@ -246,7 +248,19 @@ export function SpendPanel(props: {
         <ItemTable rows={v.topRuns} empty="No workflow run spent anything in this range." onOpen={(r) => (r.runId && props.knownRun(r.runId) ? () => props.onRun(r.runId!) : undefined)} />
         <div class="act-label">Top sessions</div>
         <p class="muted spend-help">A session’s main conversation plus every workflow run and agent it started.</p>
-        <ItemTable rows={v.topSessions} empty="No session spent anything in this range." onOpen={(r) => () => props.onSession(r.sessionId)} />
+        <ItemTable
+          rows={v.topSessions}
+          empty="No session spent anything in this range."
+          onOpen={(r) => () => props.onSession(r.sessionId)}
+          extra={(r) => {
+            const show = props.sessionItems?.(r.sessionId);
+            return show ? (
+              <button type="button" class="icon-btn inline-btn" title="Show this session's workflows, agents and tasks (filtered lists)" aria-label={`Show the workflows, agents and tasks of ${r.label}`} onClick={show}>
+                <Icon name="filter" />
+              </button>
+            ) : null;
+          }}
+        />
         {v.perRun && v.perRun.over.length > 0 && (
           <>
             <div class="act-label">Over the per-run budget ({fmtUsd(v.perRun.limit)})</div>
@@ -358,7 +372,7 @@ function RowTable({ rows, label, total, mono }: { rows: SpendRow[]; label: strin
   );
 }
 
-function ItemTable({ rows, empty, onOpen }: { rows: SpendItemRow[]; empty: string; onOpen: (r: SpendItemRow) => (() => void) | undefined }) {
+function ItemTable({ rows, empty, onOpen, extra }: { rows: SpendItemRow[]; empty: string; onOpen: (r: SpendItemRow) => (() => void) | undefined; extra?: (r: SpendItemRow) => ComponentChildren }) {
   if (!rows.length) return empty ? <p class="muted">{empty}</p> : null;
   return (
     <table class="token-table spend-table">
@@ -383,6 +397,7 @@ function ItemTable({ rows, empty, onOpen }: { rows: SpendItemRow[]; empty: strin
                 ) : (
                   r.label
                 )}
+                {extra?.(r)}
               </td>
               <td class="ellipsis muted" title={r.project}>
                 {r.projectLabel ?? r.project}

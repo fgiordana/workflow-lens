@@ -105,6 +105,8 @@ export interface AgentSummary {
   children?: AgentSummary[];
   /** The skills it loaded (every attempt), oldest first. */
   skills?: SkillUse[];
+  /** Pull request URLs its `gh pr create` calls printed (every attempt), most recent first. */
+  prs?: string[];
 }
 
 export type TaskKind = 'bash' | 'monitor' | 'other';
@@ -194,6 +196,8 @@ export interface SessionView {
   loading?: boolean;
   /** Skills the main conversation loaded (Claude's Skill calls and the user's /<name> commands). */
   skills?: SkillUse[];
+  /** Pull request URLs linked to the session (pr-link records) or created by its runs and agents. */
+  prs?: string[];
 }
 
 export interface RunView {
@@ -243,6 +247,8 @@ export interface RunView {
    * superseded calls, nested agents). agentsDone / agentsTotal: the current launch's calls.
    */
   totals: { tokens: TokenUsage; cost: CostEstimate; toolCalls: number; agentsDone: number; agentsTotal: number };
+  /** Pull request URLs its agents created (all attempts and nested agents). */
+  prs?: string[];
 }
 
 export interface ActivityItem {
@@ -669,6 +675,8 @@ export type HostToWebview =
       bridge: BridgeInfo;
       showCost: boolean;
       now: number;
+      /** This window's folders that are linked git worktrees (not the main checkout). */
+      windowWorktrees?: import('./windowWorktree').WindowWorktreeView[];
     }
   | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
   /** The logs and result of the run the webview selected (selectRun), sent again when they change. */

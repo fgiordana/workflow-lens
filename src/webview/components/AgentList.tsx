@@ -2,9 +2,11 @@ import type { AgentRef, SessionView, StandaloneAgentView } from '../../shared/pr
 import { fmtDuration, fmtTokens } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
+import { inSession, type SessionFilterInfo } from '../sessionFilter';
 import type { UiState } from '../vscode';
 import { AGENT_STATUS, Dot } from './common';
 import { CostBadge } from './Cost';
+import { SessionFilterChip, SessionFilterEmpty } from './SessionFilter';
 import { ListControls, ListGroup, SessionHead, bySession } from './Sidebar';
 import { SkillChips } from './Skills';
 
@@ -19,7 +21,7 @@ export function filterAgents(agents: StandaloneAgentView[], ui: UiState) {
   const q = ui.search.trim().toLowerCase();
   const match = (a: StandaloneAgentView): boolean =>
     !q || a.label.toLowerCase().includes(q) || a.agentType.toLowerCase().includes(q) || a.agentId.includes(q) || ((a.children ?? []) as StandaloneAgentView[]).some(match);
-  return agents.filter((a) => (ui.filter === 'all' || (ui.filter === 'active' ? isRunning(a) : !isRunning(a))) && match(a));
+  return agents.filter((a) => inSession(ui.sessionFilter, a.sessionId) && (ui.filter === 'all' || (ui.filter === 'active' ? isRunning(a) : !isRunning(a))) && match(a));
 }
 
 export function AgentList(props: {
@@ -29,9 +31,13 @@ export function AgentList(props: {
   now: number;
   onUi: (p: Partial<UiState>) => void;
   onSelect: (ref: AgentRef) => void;
+  /** The session the list is filtered to (ui.sessionFilter), resolved. */
+  sessionFilter?: SessionFilterInfo | null;
 }) {
-  const { agents, ui, now } = props;
+  const { ui, now } = props;
+  const agents = props.agents.filter((a) => inSession(ui.sessionFilter, a.sessionId));
   const shown = filterAgents(agents, ui);
+  const clear = () => props.onUi({ sessionFilter: null });
   const running = agents.filter(isRunning).length;
   const counts = { active: running, finished: agents.length - running, all: agents.length };
   const select = (a: StandaloneAgentView) => props.onSelect({ scope: 'session', sessionId: a.sessionId, agentId: a.agentId });
@@ -47,6 +53,7 @@ export function AgentList(props: {
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter agents" onUi={props.onUi} />
+      <SessionFilterChip f={props.sessionFilter} onClear={clear} />
       {shown.length ? (
         <div class="run-list" {...listbox}>
           {groups
@@ -59,7 +66,11 @@ export function AgentList(props: {
         </div>
       ) : (
         <div class="run-list">
-          <div class="muted pad">{agents.length ? 'No agents match.' : 'No agents outside workflows yet.'}</div>
+          {props.sessionFilter && !agents.length ? (
+            <SessionFilterEmpty f={props.sessionFilter} what="agents" onClear={clear} />
+          ) : (
+            <div class="muted pad">{agents.length ? 'No agents match.' : 'No agents outside workflows yet.'}</div>
+          )}
         </div>
       )}
     </>

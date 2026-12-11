@@ -9,6 +9,7 @@ import { ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common';
 import { costTitle, useShowCost } from './Cost';
+import { PrChips } from './PrChips';
 import { SkillChips } from './Skills';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
@@ -60,6 +61,11 @@ export function RunPanel(props: {
           {skillUses.length > 0 && (
             <span class="run-skills" aria-label="Skills the run's agents loaded">
               <span class="muted">skills</span> <SkillChips uses={skillUses} skills={props.skills} onSkill={props.onSkill} max={8} />
+            </span>
+          )}
+          {!!r.prs?.length && (
+            <span class="run-prs">
+              <span class="muted">pull requests</span> <PrChips urls={r.prs} max={8} label="Pull requests the run's agents created" />
             </span>
           )}
         </div>

@@ -137,6 +137,8 @@ export interface PrStatus {
   checks?: ChecksSummary;
   head?: string;
   base?: string;
+  /** The head commit (headRefOid): matches a worktree's branch head for the merged-PR signal. */
+  headOid?: string;
   updatedAt?: number;
   error?: { kind: PrErrorKind; message: string };
 }
@@ -144,7 +146,7 @@ export interface PrStatus {
 // ---------------------------------------------------------------- worktrees
 
 export type WorktreeOrigin = 'workflow' | 'named' | 'other';
-export type StaleReason = 'missing' | 'merged' | 'idle';
+export type StaleReason = 'missing' | 'merged' | 'squashed' | 'idle';
 
 export interface WorktreeView {
   /** Opaque id (hash of the repository and the path); the host re-resolves it from `git worktree list`. */
@@ -180,6 +182,21 @@ export interface WorktreeView {
   lastCommitSubject?: string;
   /** The branch is merged into the default branch (an ancestor of it). */
   merged?: boolean;
+  /**
+   * Not merged, but its net change is already in the default branch as one commit (a squash
+   * merge): proved by patch equivalence (see gitSquashMerged).
+   */
+  squashMerged?: boolean;
+  /** A folder of this VS Code window is in this worktree (the deepest worktree holding it). */
+  thisWindow?: boolean;
+  /** The open Claude Code sessions working in it now (see liveSessionsInWorktree). */
+  liveSessions?: { sessionId: string; title?: string }[];
+  /** Its workflow run, while that runs. */
+  activeRun?: { runId: string; name: string };
+  /** Squash-merged, and merging it into the default branch would change nothing (byte for byte; see gitMergeChangesNothing): needed for git branch -D. */
+  squashExact?: boolean;
+  /** A merged pull request into the default branch whose head is this branch's head (secondary signal; from gh). */
+  mergedPr?: { number: number; url: string };
   /** Last git activity in it (its index file), for the idle rule. */
   activeAt?: number;
   stale?: StaleReason;
@@ -292,6 +309,8 @@ export type CodeRequest =
   | { action: 'visiblePrs'; urls: string[] }
   | { action: 'refresh'; tab: CodeTab }
   | { action: 'openPr'; url: string }
+  /** The pull request chips on screen anywhere in the dashboard (runs, sessions, agents). */
+  | { action: 'chipPrs'; urls: string[] }
   | { action: 'openCommit'; id: string }
   | { action: 'worktree'; op: 'open' | 'reveal' | 'size' | 'remove'; id: string; deleteBranch?: boolean }
   | { action: 'prune'; repo: string }
@@ -332,10 +351,11 @@ export function parseCodeRequest(x: unknown): CodeRequest | undefined {
       if (session === undefined) return undefined;
       return { action: 'view', tab: o.tab as CodeTab | null, all: o.all === true, session };
     }
-    case 'visiblePrs': {
+    case 'visiblePrs':
+    case 'chipPrs': {
       if (!Array.isArray(o.urls)) return undefined;
       const urls = o.urls.filter((u): u is string => typeof u === 'string' && PR_URL_RE.test(u)).slice(0, MAX_VISIBLE);
-      return { action: 'visiblePrs', urls };
+      return { action: o.action, urls };
     }
     case 'refresh':
       return isCodeTab(o.tab) ? { action: 'refresh', tab: o.tab } : undefined;
@@ -492,11 +512,12 @@ export function checksText(c: ChecksSummary | undefined): string {
 
 /**
  * Why a worktree looks stale, if it does: its folder is missing (prunable); its branch is merged
- * into the default branch and nothing is uncommitted; or no commit and no git activity for
- * `staleDays` with nothing uncommitted. The main worktree is never stale.
+ * (or squash-merged: patch-equivalent, or a merged pull request for its head) into the default
+ * branch and nothing is uncommitted; or no commit and no git activity for `staleDays` with
+ * nothing uncommitted. The main worktree is never stale.
  */
 export function staleReason(
-  w: Pick<WorktreeView, 'main' | 'prunable' | 'merged' | 'dirty' | 'lastCommitAt' | 'activeAt' | 'branch' | 'locked'>,
+  w: Pick<WorktreeView, 'main' | 'prunable' | 'merged' | 'squashMerged' | 'mergedPr' | 'dirty' | 'lastCommitAt' | 'activeAt' | 'branch' | 'locked'>,
   opts: { staleDays: number; now: number; defaultBranch?: string },
 ): StaleReason | undefined {
   if (w.main) return undefined;
@@ -504,7 +525,7 @@ export function staleReason(
   if (w.locked) return undefined;
   if (w.dirty === undefined || w.dirty > 0) return undefined;
   const recent = 24 * 3600e3;
-  if (w.merged && w.branch && w.branch !== opts.defaultBranch && !(w.activeAt && opts.now - w.activeAt < recent)) return 'merged';
+  if ((w.merged || w.squashMerged || w.mergedPr) && w.branch && w.branch !== opts.defaultBranch && !(w.activeAt && opts.now - w.activeAt < recent)) return w.merged ? 'merged' : 'squashed';
   const days = Math.max(1, opts.staleDays) * 86400e3;
   const last = Math.max(w.lastCommitAt ?? 0, w.activeAt ?? 0);
   if (last && opts.now - last > days) return 'idle';
@@ -514,8 +535,15 @@ export function staleReason(
 export const STALE_LABEL: Record<StaleReason, string> = {
   missing: 'folder missing',
   merged: 'merged',
+  squashed: 'squash-merged',
   idle: 'idle',
 };
+
+/** How a worktree's branch got into the default branch, for display: merged (in its history), squash-merged, or not known to be. */
+export function mergeState(w: Pick<WorktreeView, 'merged' | 'squashMerged' | 'mergedPr'>): 'merged' | 'squash-merged' | undefined {
+  if (w.merged) return 'merged';
+  return w.squashMerged || w.mergedPr ? 'squash-merged' : undefined;
+}
 
 /** The Claude Code worktree folder name a path ends in (…/.claude/worktrees/<name>), else undefined. */
 export function claudeWorktreeName(p: string): string | undefined {

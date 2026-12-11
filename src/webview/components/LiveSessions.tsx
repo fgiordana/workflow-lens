@@ -7,6 +7,11 @@ import { useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, Dot, Empty, Icon, RUN_STATUS, Stat, TaskPill } from './common';
 import { useShowCost } from './Cost';
+import { PrChips } from './PrChips';
+import type { FilteredSection } from '../sessionFilter';
+
+/** A session's pull requests (from the tracked history), for its chips. */
+type PrsOf = (sessionId: string) => string[] | undefined;
 
 const STATE_TONE: Record<SessionState, string> = { waiting: 'warn', busy: 'run', shell: 'run', idle: 'ok', unknown: 'muted', closed: 'muted' };
 const STATE_ICON: Record<SessionState, string> = {
@@ -50,7 +55,7 @@ const GROUPS: Array<{ id: string; label: string; match: (s: LiveSessionView) => 
   { id: 'open', label: 'Idle', match: (s) => s.state === 'idle' || s.state === 'unknown' },
 ];
 
-export function LiveSessionList(props: { view: SessionsView | null; ui: UiState; now: number; onUi: (p: Partial<UiState>) => void; onSelect: (id: string) => void }) {
+export function LiveSessionList(props: { view: SessionsView | null; ui: UiState; now: number; onUi: (p: Partial<UiState>) => void; onSelect: (id: string) => void; prsOf?: PrsOf; onWorktree?: (id: string) => void }) {
   const { view, ui, now } = props;
   const live = view ? filterLiveSessions(view.live, ui.search) : [];
   const groups = GROUPS.map((g) => ({ ...g, list: live.filter(g.match) })).filter((g) => g.list.length);
@@ -96,7 +101,7 @@ export function LiveSessionList(props: { view: SessionsView | null; ui: UiState;
                   <span class="count-plain">{g.list.length}</span>
                 </div>
                 {g.list.map((s) => (
-                  <LiveCard key={s.sessionId} s={s} prefix="lsess" now={now} selected={s.sessionId === ui.liveSession} onClick={() => props.onSelect(s.sessionId)} />
+                  <LiveCard key={s.sessionId} s={s} prefix="lsess" now={now} selected={s.sessionId === ui.liveSession} onClick={() => props.onSelect(s.sessionId)} prs={props.prsOf?.(s.sessionId)} onWorktree={props.onWorktree} />
                 ))}
               </div>
             ))}
@@ -119,7 +124,7 @@ export function LiveSessionList(props: { view: SessionsView | null; ui: UiState;
             ) : closed.length ? (
               <div {...closedBox} class="lsess-box">
                 {closed.map((s) => (
-                  <LiveCard key={s.sessionId} s={s} prefix="csess" now={now} selected={s.sessionId === ui.liveSession} onClick={() => props.onSelect(s.sessionId)} />
+                  <LiveCard key={s.sessionId} s={s} prefix="csess" now={now} selected={s.sessionId === ui.liveSession} onClick={() => props.onSelect(s.sessionId)} prs={props.prsOf?.(s.sessionId)} />
                 ))}
               </div>
             ) : (
@@ -132,7 +137,7 @@ export function LiveSessionList(props: { view: SessionsView | null; ui: UiState;
   );
 }
 
-function LiveCard({ s, prefix, now, selected, onClick }: { s: LiveSessionView; prefix: string; now: number; selected: boolean; onClick: () => void }) {
+function LiveCard({ s, prefix, now, selected, onClick, prs, onWorktree }: { s: LiveSessionView; prefix: string; now: number; selected: boolean; onClick: () => void; prs?: string[]; onWorktree?: (id: string) => void }) {
   const showCost = useShowCost();
   const since = sinceOf(s);
   return (
@@ -153,8 +158,40 @@ function LiveCard({ s, prefix, now, selected, onClick }: { s: LiveSessionView; p
         <span class="ellipsis">{s.projectLabel}</span>
         <span class={`ellipsis ${s.state === 'waiting' ? 'tone-warn' : ''}`}>{s.state === 'closed' ? 'closed' : s.waiting ? waitText(s.waiting) : STATE_LABEL[s.state].toLowerCase()}</span>
         {showCost && s.cost && s.cost.usd > 0 && <span class="cost">{fmtCost(s.cost)}</span>}
+        <PrChips urls={prs} max={2} label="Pull requests of the session" />
+        <WorktreeChip s={s} onWorktree={onWorktree} short />
       </div>
     </div>
+  );
+}
+
+/** The linked worktree an open session works in (not shown for the main checkout); a click shows its row in the Worktrees tab. */
+export function WorktreeChip({ s, onWorktree, short }: { s: LiveSessionView; onWorktree?: (id: string) => void; short?: boolean }) {
+  const w = s.worktree;
+  if (!w) return null;
+  const text = `${w.name}${w.branch ? ` · ${w.branch}` : w.head ? ` · ${w.head.slice(0, 8)}` : ''}`;
+  const title = `Working in the worktree ${w.path}${w.branch ? ` (branch ${w.branch})` : w.head ? ` (detached at ${w.head})` : ''}`;
+  if (!w.id || !onWorktree)
+    return (
+      <span class="chip wt-chip" title={title}>
+        <Icon name="worktree" /> {short ? w.name : text}
+      </span>
+    );
+  return (
+    <button
+      type="button"
+      class="chip chip-link wt-chip"
+      title={`${title}. Show it in the Worktrees tab.`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onWorktree(w.id!);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      }}
+    >
+      <Icon name="worktree" /> {short ? w.name : text}
+    </button>
   );
 }
 
@@ -168,6 +205,8 @@ export function LiveSessionsOverview(props: {
   onSelect: (id: string) => void;
   /** The selected session is neither open nor closed in the last 7 days. */
   missing?: boolean;
+  prsOf?: PrsOf;
+  onWorktree?: (id: string) => void;
 }) {
   const { view, now } = props;
   const showCost = useShowCost();
@@ -202,7 +241,7 @@ export function LiveSessionsOverview(props: {
       </header>
       <div class="tab-body def-body">
         {view.live.length ? (
-          <SessionTable list={view.live} now={now} onSelect={props.onSelect} label="Open sessions" />
+          <SessionTable list={view.live} now={now} onSelect={props.onSelect} label="Open sessions" prsOf={props.prsOf} onWorktree={props.onWorktree} />
         ) : (
           <Empty icon="comment-discussion" title="No Claude Code session is open">
             Sessions appear here while Claude Code runs them, in any project.
@@ -215,7 +254,7 @@ export function LiveSessionsOverview(props: {
           (!view.closed ? (
             <p class="muted">Reading…</p>
           ) : view.closed.length ? (
-            <SessionTable list={view.closed} now={now} onSelect={props.onSelect} label="Recently closed sessions" />
+            <SessionTable list={view.closed} now={now} onSelect={props.onSelect} label="Recently closed sessions" prsOf={props.prsOf} />
           ) : (
             <p class="muted">No session closed in the last 7 days.</p>
           ))}
@@ -224,7 +263,7 @@ export function LiveSessionsOverview(props: {
   );
 }
 
-function SessionTable({ list, now, onSelect, label }: { list: LiveSessionView[]; now: number; onSelect: (id: string) => void; label: string }) {
+function SessionTable({ list, now, onSelect, label, prsOf, onWorktree }: { list: LiveSessionView[]; now: number; onSelect: (id: string) => void; label: string; prsOf?: PrsOf; onWorktree?: (id: string) => void }) {
   const showCost = useShowCost();
   return (
     <table class="token-table lsess-table" aria-label={label}>
@@ -256,9 +295,10 @@ function SessionTable({ list, now, onSelect, label }: { list: LiveSessionView[];
                 >
                   {s.title}
                 </button>
+                <PrChips urls={prsOf?.(s.sessionId)} max={3} label="Pull requests of the session" />
               </td>
               <td class="ellipsis" title={s.cwd}>
-                {s.projectLabel}
+                {s.projectLabel} <WorktreeChip s={s} onWorktree={onWorktree} />
               </td>
               <td class={`ellipsis tone-${STATE_TONE[s.state]}`}>
                 <Icon name={STATE_ICON[s.state]} /> {stateText(s)}
@@ -294,6 +334,11 @@ export function LiveSessionPanel(props: {
   onRun: (runId: string) => void;
   onAgent: (ref: AgentRef) => void;
   onTask: (ref: TaskRef) => void;
+  /** Its pull requests (tracked history), and showing its workflows, agents or tasks as a filtered list. */
+  prs?: string[];
+  onShow?: (section: FilteredSection) => void;
+  /** Show the worktree it works in (its row in the Worktrees tab). */
+  onWorktree?: (id: string) => void;
 }) {
   const { session: s, now } = props;
   const showCost = useShowCost();
@@ -329,6 +374,12 @@ export function LiveSessionPanel(props: {
           <button class="link" onClick={props.onBack}>
             <Icon name="list-flat" /> All sessions
           </button>
+          <WorktreeChip s={s} onWorktree={props.onWorktree} />
+          {!!props.prs?.length && (
+            <span class="run-prs">
+              <span class="muted">pull requests</span> <PrChips urls={props.prs} max={8} label="Pull requests of the session" />
+            </span>
+          )}
         </div>
         {w && (
           <div class="banner tone-warn" role="status">
@@ -434,6 +485,23 @@ export function LiveSessionPanel(props: {
           )}
         </dl>
         <div class="act-label">Workflows, agents and tasks</div>
+        {props.onShow && (runs.length || agents.length || tasks.length) ? (
+          <div class="run-ids session-show">
+            {(
+              [
+                ['runs', 'workflows', runs.length, 'type-hierarchy'],
+                ['agents', 'agents', agents.length, 'organization'],
+                ['tasks', 'tasks', tasks.length, 'terminal'],
+              ] as const
+            ).map(([sec, word, n, icon]) =>
+              n ? (
+                <button key={sec} class="link" title={`Show the ${word} list filtered to this session`} onClick={() => props.onShow!(sec)}>
+                  <Icon name={icon} /> Show {word} of this session ({n})
+                </button>
+              ) : null,
+            )}
+          </div>
+        ) : null}
         {runs.length || agents.length || tasks.length ? (
           <ul class="file-list def-agents" aria-label="Workflow runs, agents and background tasks of this session">
             {runs.map((r) => (
