@@ -15,6 +15,7 @@ import { PROJECT_SLUG_RE, SESSION_ID_RE, liveSessionsDir, projectSlug, sessionId
 import { USER_TOOLS, compareSessions, contextWindowOf, waitKindOf, type LiveSessionView, type SessionState, type WaitInfo } from '../shared/sessions';
 import { JsonlTail, UNUSED_LINE_PREFIXES } from './jsonl';
 import { liveSessions, type LiveOptions } from './live';
+import { linkedWorktreeOf } from './worktreeUse';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -127,6 +128,8 @@ export class TranscriptState {
   entrypoint?: string;
   /** Working folders seen, most recent last (bounded). */
   cwds: string[] = [];
+  /** The worktree the latest `worktree-state` record entered (null once it left; undefined when none was read). */
+  worktree?: string | null;
   readonly pending = new Map<string, PendingTool>();
 
   /** Applies one parsed record. Returns true when something changed. */
@@ -142,6 +145,13 @@ export class TranscriptState {
       return true;
     }
     if (e.isSidechain === true) return false;
+    if (e.type === 'worktree-state') {
+      const w = e.worktreeSession;
+      const next = w === null ? null : w && typeof w === 'object' && isFolderPath(w.worktreePath) ? path.normalize(w.worktreePath) : undefined;
+      if (next === undefined || next === this.worktree) return false;
+      this.worktree = next;
+      return true;
+    }
     if (isFolderPath(e.cwd) && this.cwds[this.cwds.length - 1] !== e.cwd) {
       this.cwds = [...this.cwds.filter((c) => c !== e.cwd), e.cwd].slice(-MAX_CWDS);
     }
@@ -217,7 +227,7 @@ export class TranscriptState {
 }
 
 /** Lines of a main transcript the state needs (raw-byte match: attachments and request copies are skipped). */
-export const LIVE_PREFILTER = ['"type":"assistant"', '"type":"user"', '"type":"system"', 'ai-title'];
+export const LIVE_PREFILTER = ['"type":"assistant"', '"type":"user"', '"type":"system"', 'ai-title', '"type":"worktree-state"'];
 
 // ---------------------------------------------------------------- waiting
 
@@ -525,6 +535,7 @@ export class SessionsMonitor {
         permissionMode: s.permissionMode,
         effort: s.effort,
         lastCompactAt: s.lastCompactAt,
+        ...worktreeField(s, f.cwd),
       });
     }
     return out.sort(compareSessions);
@@ -689,4 +700,11 @@ export function findExecutable(name: string, envPath: string | undefined, cwd?: 
     }
   }
   return undefined;
+}
+
+/** The linked worktree an open session works in: the one its latest worktree-state record entered, else its latest working folder's. */
+export function worktreeField(s: Pick<TranscriptState, 'worktree' | 'cwds'>, fileCwd?: string): { worktree?: LiveSessionView['worktree'] } {
+  const dir = s.worktree ?? s.cwds[s.cwds.length - 1] ?? fileCwd;
+  const w = dir ? linkedWorktreeOf(dir) : undefined;
+  return w ? { worktree: w } : {};
 }

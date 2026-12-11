@@ -1,6 +1,7 @@
 import type { ComponentChildren, RefObject } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Section, SessionView } from '../../shared/protocol';
+import { windowWorktreeLabel, type WindowWorktreeView } from '../../shared/windowWorktree';
 import { SIDEBAR_MIN, clampSidebarWidth, sidebarKeyWidth } from '../a11y';
 import { onTablistKey } from '../hooks';
 import type { UiState } from '../vscode';
@@ -30,13 +31,19 @@ function sectionTitle(id: Section, label: string, total: number, running: number
 }
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */
-export function SidebarHead(props: { section: Section; running: Record<Section, number>; total: Record<Section, number>; onSection: (s: Section) => void }) {
+export function SidebarHead(props: { section: Section; running: Record<Section, number>; total: Record<Section, number>; onSection: (s: Section) => void; worktrees?: WindowWorktreeView[] }) {
   return (
     <>
       <div class="brand">
         <Icon name="type-hierarchy" class="brand-icon" />
         <span>Workflow Lens</span>
       </div>
+      {props.worktrees?.map((w) => (
+        // This window is a linked git worktree (nothing for a main checkout).
+        <div class="window-worktree" key={w.folder} title={`This window's folder ${w.folder} is in the linked worktree ${w.path}`}>
+          <Icon name="worktree" /> <span class="ellipsis">{windowWorktreeLabel(w)}</span>
+        </div>
+      ))}
       <div class="sections" role="tablist" aria-label="Section" onKeyDown={onTablistKey}>
         {SECTIONS.map(([id, label, icon]) => (
           <button

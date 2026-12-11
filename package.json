@@ -803,7 +803,7 @@
         "workflowLens.pullRequests.liveStatus": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "In the Code section's Pull requests tab, look up each pull request's state, checks and review with the GitHub CLI (`gh pr view`), only for the rows on screen while the tab shows. Turn off to list the pull requests without calling `gh`."
+          "markdownDescription": "Look up pull requests' state, checks and review with the GitHub CLI (`gh pr view`): the rows on screen in the Code section's Pull requests tab, and the pull request chips on screen in the dashboard (runs, agents, sessions), only on github.com, `GH_HOST` and hosts gh is logged in to. Also asks `gh pr list` for a merged pull request of a worktree's branch while the Worktrees tab shows. Turn off to never call `gh`."
         }
       }
     }

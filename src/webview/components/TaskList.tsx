@@ -2,8 +2,10 @@ import type { BackgroundTaskView, SessionView, TaskRef } from '../../shared/prot
 import { fmtDuration } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
+import { inSession, type SessionFilterInfo } from '../sessionFilter';
 import type { UiState } from '../vscode';
 import { Dot, TASK_STATUS } from './common';
+import { SessionFilterChip, SessionFilterEmpty } from './SessionFilter';
 import { ListControls, ListGroup, SessionHead, bySession } from './Sidebar';
 
 export const taskTitle = (t: BackgroundTaskView) => t.description || t.command?.split('\n')[0].slice(0, 160) || t.id;
@@ -19,6 +21,7 @@ export function filterTasks(tasks: BackgroundTaskView[], ui: UiState) {
   const q = ui.search.trim().toLowerCase();
   return tasks.filter(
     (t) =>
+      inSession(ui.sessionFilter, t.sessionId) &&
       (ui.filter === 'all' || (ui.filter === 'active' ? t.status === 'running' : t.status !== 'running')) &&
       (!q || t.id.includes(q) || (t.description ?? '').toLowerCase().includes(q) || (t.command ?? '').toLowerCase().includes(q)),
   );
@@ -31,9 +34,13 @@ export function TaskList(props: {
   now: number;
   onUi: (p: Partial<UiState>) => void;
   onSelect: (t: TaskRef) => void;
+  /** The session the list is filtered to (ui.sessionFilter), resolved. */
+  sessionFilter?: SessionFilterInfo | null;
 }) {
-  const { tasks, ui, now } = props;
+  const { ui, now } = props;
+  const tasks = props.tasks.filter((t) => inSession(ui.sessionFilter, t.sessionId));
   const shown = filterTasks(tasks, ui);
+  const clear = () => props.onUi({ sessionFilter: null });
   const running = tasks.filter((t) => t.status === 'running').length;
   const counts = { active: running, finished: tasks.length - running, all: tasks.length };
   const select = (t: BackgroundTaskView) => props.onSelect({ sessionId: t.sessionId, taskId: t.id });
@@ -51,6 +58,7 @@ export function TaskList(props: {
   return (
     <>
       <ListControls ui={ui} counts={counts} placeholder="Filter tasks" onUi={props.onUi} />
+      <SessionFilterChip f={props.sessionFilter} onClear={clear} />
       {shown.length ? (
         <div class="run-list" {...listbox}>
           {groups
@@ -63,7 +71,11 @@ export function TaskList(props: {
         </div>
       ) : (
         <div class="run-list">
-          <div class="muted pad">{tasks.length ? 'No tasks match.' : 'No background tasks yet.'}</div>
+          {props.sessionFilter && !tasks.length ? (
+            <SessionFilterEmpty f={props.sessionFilter} what="tasks" onClear={clear} />
+          ) : (
+            <div class="muted pad">{tasks.length ? 'No tasks match.' : 'No background tasks yet.'}</div>
+          )}
         </div>
       )}
     </>

@@ -21,7 +21,7 @@ import type {
   WorktreeView,
   WorktreesView,
 } from '../../shared/code';
-import { CLEANUP_DAYS, MAX_CLEANUP_BATCH, STALE_LABEL, checksText, filterCodeSessions, fmtSize, prStateLabel } from '../../shared/code';
+import { CLEANUP_DAYS, MAX_CLEANUP_BATCH, STALE_LABEL, checksText, filterCodeSessions, fmtSize, mergeState, prStateLabel } from '../../shared/code';
 import { fmtAgo } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
@@ -101,6 +101,8 @@ interface Links {
   sessions: SessionView[];
   onRun: (runId: string, agentKey?: string) => void;
   onAgent: (ref: AgentRef) => void;
+  /** Show a session in the Sessions section. */
+  onSession?: (sessionId: string) => void;
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -282,6 +284,7 @@ function WorktreeCard({ w, selected, onClick }: { w: WorktreeView; selected: boo
       <div class="run-card-top">
         <Icon name={w.main ? 'repo' : w.claude ? 'sparkle' : 'worktree'} class={w.claude ? 'tone-accent' : 'muted'} />
         <span class="run-card-name">{w.main ? `${baseName(w.path)} (main)` : baseName(w.path)}</span>
+        {w.thisWindow && <span class="chip tone-accent-chip" title="A folder of this VS Code window is in this worktree">this window</span>}
         {w.stale && <span class="chip tone-warn">{STALE_LABEL[w.stale]}</span>}
       </div>
       <div class="run-card-meta">
@@ -289,8 +292,50 @@ function WorktreeCard({ w, selected, onClick }: { w: WorktreeView; selected: boo
         {(w.dirty ?? 0) > 0 && <span class="tone-warn">{w.dirty} changed</span>}
         {(w.ahead ?? 0) > 0 && <span>↑{w.ahead}</span>}
         {(w.behind ?? 0) > 0 && <span>↓{w.behind}</span>}
+        {!!w.liveSessions?.length && (
+          <span class="tone-ok" title={`Open Claude Code sessions working here: ${w.liveSessions.map((x) => x.title ?? x.sessionId.slice(0, 8)).join(', ')}`}>
+            <Icon name="comment-discussion" /> {w.liveSessions.length}
+          </span>
+        )}
+        {w.activeRun && (
+          <span class="tone-ok" title={`Workflow run ${w.activeRun.name} is running here`}>
+            <Icon name="sync~spin" /> run
+          </span>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Who uses a worktree now: this window, the open Claude Code sessions working in it, its running workflow run (links to them). */
+function WorktreeUse({ w, links }: { w: WorktreeView; links: Links }) {
+  if (!w.thisWindow && !w.liveSessions?.length && !w.activeRun) return null;
+  return (
+    <span class="wt-use">
+      {w.thisWindow && (
+        <span class="chip tone-accent-chip" title="A folder of this VS Code window is in this worktree">
+          <Icon name="window" /> This window
+        </span>
+      )}
+      {w.liveSessions?.map((x) => {
+        const name = x.title ?? `Session ${x.sessionId.slice(0, 8)}`;
+        const title = `Open Claude Code session working here: ${name} (${x.sessionId.slice(0, 8)})`;
+        return links.onSession ? (
+          <button type="button" key={x.sessionId} class="chip chip-link tone-ok-chip" title={`${title}. Show it in the Sessions section.`} onClick={() => links.onSession!(x.sessionId)}>
+            <Icon name="comment-discussion" /> {name}
+          </button>
+        ) : (
+          <span key={x.sessionId} class="chip tone-ok-chip" title={title}>
+            <Icon name="comment-discussion" /> {name}
+          </span>
+        );
+      })}
+      {w.activeRun && (
+        <button type="button" class="chip chip-link tone-ok-chip" title={`Workflow run ${w.activeRun.name} is running in this worktree. Show it.`} onClick={() => links.onRun(w.activeRun!.runId)}>
+          <Icon name="sync~spin" /> {w.activeRun.name}
+        </button>
+      )}
+    </span>
   );
 }
 
@@ -510,7 +555,7 @@ function PrsMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<CodeUi>)
   );
 }
 
-const PR_ICON: Record<string, [string, string]> = {
+export const PR_ICON: Record<string, [string, string]> = {
   OPEN: ['git-pull-request', 'tone-ok'],
   DRAFT: ['git-pull-request-draft', 'tone-muted'],
   MERGED: ['git-merge', 'tone-merged'],
@@ -804,7 +849,7 @@ function WorktreesMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Co
         </div>
         <p class="run-desc">
           The git worktrees of the workspace’s repositories. Claude Code creates its own under .claude/worktrees/ (workflow agents with isolation, EnterWorktree, claude --worktree). A worktree
-          is marked stale when its folder is missing, its branch is merged into the default branch, or nothing happened in it for {v?.staleDays ?? 14} days (workflowLens.worktrees.staleDays).
+          is marked stale when its folder is missing, its branch is merged (or squash-merged) into the default branch, or nothing happened in it for {v?.staleDays ?? 14} days (workflowLens.worktrees.staleDays).
         </p>
         <div class="stats">
           <Stat label="Worktrees" value={String(all.filter((x) => !x.main).length)} sub={`${v?.repos.length ?? 0} repos`} />
@@ -872,9 +917,11 @@ function WorktreesMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Co
                           <button type="button" class="row-link" onClick={() => props.setCode({ worktree: x.id })} title={x.path}>
                             {x.main ? `${baseName(x.path)} (main)` : baseName(x.path)}
                           </button>{' '}
-                          <WorktreeFlags w={x} />
+                          <WorktreeFlags w={x} /> <WorktreeUse w={x} links={props.links} />
                         </td>
-                        <td class="ellipsis mono small">{x.branch ?? (x.detached ? <span class="muted">detached {x.head?.slice(0, 8)}</span> : '')}</td>
+                        <td class="ellipsis mono small">
+                          {x.branch ?? (x.detached ? <span class="muted">detached {x.head?.slice(0, 8)}</span> : '')} <MergeChip w={x} base={r.defaultBranch} />
+                        </td>
                         <td class="num">{x.dirty === undefined ? <span class="muted">–</span> : x.dirty ? <span class="tone-warn">{x.dirty}</span> : '0'}</td>
                         <td class="num" title={x.compareWith ? `Compared with ${x.compareWith}` : undefined}>
                           {x.ahead === undefined ? <span class="muted">–</span> : `${x.ahead} / ${x.behind}`}
@@ -910,7 +957,7 @@ function WorktreeFlags({ w }: { w: WorktreeView }) {
         </span>
       )}
       {w.stale && (
-        <span class="chip tone-warn" title={STALE_HELP[w.stale]}>
+        <span class="chip tone-warn" title={w.stale === 'squashed' ? `${STALE_HELP.squashed} ${squashHelp(w)}` : STALE_HELP[w.stale]}>
           {STALE_LABEL[w.stale]}
         </span>
       )}
@@ -926,8 +973,29 @@ function WorktreeFlags({ w }: { w: WorktreeView }) {
 const STALE_HELP = {
   missing: 'Its folder no longer exists: git still lists it until it is pruned.',
   merged: 'Its branch is merged into the default branch and nothing is uncommitted.',
+  squashed: 'Its branch was squash-merged into the default branch (its changes are already there) and nothing is uncommitted.',
   idle: 'No commit and no git activity for a while, and nothing uncommitted.',
 };
+
+/** Why the branch counts as squash-merged: patch equivalence, and/or a merged pull request for its head. */
+const squashHelp = (w: WorktreeView, base?: string) =>
+  [
+    w.squashMerged ? `Its net change is already in ${base ?? 'the default branch'} as one commit (patch-equivalent: a squash merge), though its own commits are not in that history.` : '',
+    w.mergedPr ? `Pull request #${w.mergedPr.number} for this branch head was merged into ${base ?? 'the default branch'}.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+/** "merged" / "squash-merged" next to a branch that is not flagged stale for it. */
+function MergeChip({ w, base }: { w: WorktreeView; base?: string }) {
+  const m = mergeState(w);
+  if (!m || w.stale === 'merged' || w.stale === 'squashed') return null;
+  return (
+    <span class={`chip ${m === 'merged' ? '' : 'tone-merged-chip'}`} title={m === 'merged' ? `In ${base ?? 'the default branch'}’s history` : squashHelp(w, base)}>
+      {m}
+    </span>
+  );
+}
 
 function SizeCell({ w }: { w: WorktreeView }) {
   if (w.main || w.prunable) return <span class="muted">–</span>;
@@ -962,7 +1030,12 @@ function CreatedBy({ w, links }: { w: WorktreeView; links: Links }) {
 function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: WorktreesView; now: number; links: Links; onBack: () => void }) {
   const [delBranch, setDelBranch] = useState(false);
   const repo = v.repos.find((r) => r.repo === w.repo);
-  const canDeleteBranch = !!w.merged && !!w.branch && w.branch !== repo?.defaultBranch && !w.main;
+  // A squash-merged branch needs git branch -D: offered only when patch equivalence was proved
+  // (not for a merged pull request alone) and the branch is not checked out in another worktree.
+  // The host proves it again before acting.
+  const elsewhere = !!w.branch && !!repo?.worktrees.some((x) => x.id !== w.id && x.branch === w.branch);
+  const squashDelete = !w.merged && !!w.squashMerged && !!w.squashExact && !elsewhere;
+  const canDeleteBranch = (!!w.merged || squashDelete) && !!w.branch && w.branch !== repo?.defaultBranch && !w.main;
   return (
     <section class="run">
       <header class="run-header">
@@ -972,6 +1045,11 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
           <WorktreeFlags w={w} />
         </div>
         <p class="run-desc mono">{w.path}</p>
+        {(w.thisWindow || !!w.liveSessions?.length || !!w.activeRun) && (
+          <div class="run-ids">
+            <span class="muted">in use</span> <WorktreeUse w={w} links={links} />
+          </div>
+        )}
         <div class="run-ids">
           <button class="link" onClick={onBack}>
             <Icon name="list-flat" /> All worktrees
@@ -1024,8 +1102,16 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
             <>
               <span class="sep" />
               {canDeleteBranch && (
-                <label class="toggle" title="git branch -d after removing the worktree (only for a branch merged into the default branch)">
+                <label
+                  class="toggle"
+                  title={
+                    squashDelete
+                      ? `git branch -D after removing the worktree: its changes are already in ${repo?.defaultBranch ?? 'the default branch'} as a squash merge (proved again before deleting)`
+                      : 'git branch -d after removing the worktree (only for a branch merged into the default branch)'
+                  }
+                >
                   <input type="checkbox" checked={delBranch} onChange={(e) => setDelBranch((e.target as HTMLInputElement).checked)} /> also delete branch {w.branch}
+                  {squashDelete ? ' (squash-merged: git branch -D)' : ''}
                 </label>
               )}
               <button
@@ -1067,7 +1153,21 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
         )}
         {w.merged !== undefined && repo?.defaultBranch && (
           <p class="muted">
-            {w.merged ? `Merged into ${repo.defaultBranch}.` : `Not merged into ${repo.defaultBranch}.`} {w.activeAt ? `Last git activity ${fmtAgo(now - w.activeAt)}.` : ''}
+            {w.merged
+              ? `Merged into ${repo.defaultBranch}.`
+              : mergeState(w)
+                ? `Squash-merged into ${repo.defaultBranch}. ${squashHelp(w, repo.defaultBranch)}`
+                : `Not merged into ${repo.defaultBranch}.`}{' '}
+            {w.mergedPr && (
+              <button type="button" class="link" onClick={() => post({ type: 'code', action: 'openPr', url: w.mergedPr!.url })} title={w.mergedPr.url}>
+                <Icon name="git-merge" /> PR #{w.mergedPr.number}
+              </button>
+            )}{' '}
+            {w.activeAt ? `Last git activity ${fmtAgo(now - w.activeAt)}.` : ''}
+            {!w.merged && w.squashMerged && elsewhere ? ` The branch is checked out in another worktree, so it cannot be deleted from here.` : ''}
+            {!w.merged && w.squashMerged && !w.squashExact && !elsewhere
+              ? ` Its branch cannot be deleted from here: merging it into ${repo.defaultBranch} would still change something (a whitespace change, which the patch comparison ignores, or lines ${repo.defaultBranch} changed again since).`
+              : ''}
           </p>
         )}
       </div>

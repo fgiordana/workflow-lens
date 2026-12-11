@@ -1,6 +1,7 @@
 import type { AgentRef, DefRef, Section, SkillRef, TaskRef, WebviewToHost } from '../shared/protocol';
 import type { HealthUi } from '../shared/health';
 import type { CodeUi } from '../shared/code';
+import { isSessionId } from './sessionFilter';
 
 interface VsApi {
   postMessage(msg: unknown): void;
@@ -53,6 +54,8 @@ export interface UiState {
   compare?: [string, string] | null;
   /** Code section: the tab and what is selected in it. */
   code?: CodeUi;
+  /** Workflows, Agents and Tasks lists: only this session's items (a session id), or none. */
+  sessionFilter?: string | null;
 }
 
 const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'context', 'code'];
@@ -72,6 +75,7 @@ export const loadUiState = (): UiState => {
   if (s.runsView !== 'library') delete s.runsView;
   if (s.compare && !(Array.isArray(s.compare) && s.compare.length === 2 && s.compare.every((x) => typeof x === 'string'))) s.compare = null;
   if (s.code && (typeof s.code !== 'object' || !['prs', 'worktrees', 'storage'].includes(s.code.tab))) delete s.code;
+  if (s.sessionFilter !== undefined && s.sessionFilter !== null && !isSessionId(s.sessionFilter)) delete s.sessionFilter;
   return s;
 };
 export const saveUiState = (s: UiState) => api.setState(s);

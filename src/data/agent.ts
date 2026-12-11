@@ -7,6 +7,7 @@ import type { PriceTable } from '../shared/pricing';
 import { clipText as clip } from './clip';
 import { CostAccumulator, toUsageRecord } from './cost';
 import { SkillTracker } from './skills';
+import { PrTracker } from './prTracker';
 import { approxTokens } from '../shared/skills';
 
 const MAX_ACTIVITY = 300;
@@ -139,6 +140,8 @@ export class AgentAccumulator {
   private images = new Map<string, ImageRef>();
   /** Skills the agent loaded (Skill tool calls). */
   readonly skills = new SkillTracker();
+  /** Pull requests its `gh pr create` calls printed (the PR chips). */
+  readonly prs = new PrTracker();
 
   constructor(private readonly workspaceRoot?: string, prices?: PriceTable) {
     this.cost = new CostAccumulator(prices);
@@ -199,6 +202,7 @@ export class AgentAccumulator {
     }
     if (this.skills.ingest(e) && e.isMeta === true && typeof e.sourceToolUseID === 'string') this.skillLoaded(e.sourceToolUseID);
     if (e.type === 'fork-context-ref') this.forkCopy = true;
+    this.prs.ingest(e);
     const msg = e.message;
     if (e.type === 'user' && msg) this.onUser(msg, at);
     else if (e.type === 'assistant' && msg) this.onAssistant(msg, at, this.isForkCopy(e, msg));
