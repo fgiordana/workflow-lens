@@ -72,7 +72,7 @@ export function Inspector(props: {
   // Background agents started with the Agent tool can be stopped (TaskStop, through the hook bridge).
   const sref = d.ref.scope === 'session' ? d.ref : null;
   const canStop = !!sref && d.background === true && d.status === 'running';
-  const stopProblem = canStop ? stopAgentProblem({ agentId: sref!.agentId, status: d.status, background: true, parentAgentId: d.parentAgentId }) : '';
+  const stopProblem = canStop ? stopAgentProblem({ agentId: sref!.agentId, status: d.status, background: true }) : '';
   const stopReqs = sref ? (props.stopRequests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === sref.agentId && q.sessionId === sref.sessionId && now - q.updatedAt < 120_000) : [];
   return (
     <aside class={cls} aria-label={`Agent ${d.label}`}>
@@ -103,7 +103,7 @@ export function Inspector(props: {
           <button
             class="icon-btn danger"
             disabled={!!stopProblem}
-            title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : 'Stop this background agent: asks the session that started it to call TaskStop (confirms first)'}
+            title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : d.parentAgentId ? 'Stop this background agent (another agent of the session started it): asks the session to call TaskStop (confirms first)' : 'Stop this background agent: asks the session that started it to call TaskStop (confirms first)'}
             aria-label="Stop this background agent"
             onClick={() => post({ type: 'stopAgent', sessionId: sref.sessionId, agentId: sref.agentId })}
           >

@@ -1,11 +1,11 @@
 // Stop a running background shell command, Monitor or agent from VS Code: the hook bridge asks
 // the session that started it to call TaskStop with its id (only that session can stop it). The
 // target is resolved again from the store (never taken from the webview or a tree node as is): it
-// must still be running and have an id TaskStop takes. Background processes are not killed
-// directly: Claude Code does not record their process ids anywhere (see bridge/README.md).
+// must still be running and have an id TaskStop takes. Ending a background command's processes
+// directly, without Claude Code, is "Kill process…" (kill.ts).
 import * as vscode from 'vscode';
 import type { AgentRef, TaskRef } from '../shared/protocol';
-import { plainNotice, stopAgentProblem, stopTaskProblem, taskLabel } from '../shared/remote';
+import { STOPPABLE_AGENT_RE, plainNotice, stopAgentProblem, stopTaskProblem, taskLabel } from '../shared/remote';
 import type { WorkflowStore } from '../data/store';
 import { parseAgentRef } from '../data/store';
 import type { ControlClient } from './control';
@@ -74,16 +74,20 @@ export function registerRemoteCommands(ctx: vscode.ExtensionContext, store: Work
       const problem = stopAgentProblem(a);
       if (problem || !a) return refuse('the agent', problem);
       const label = `background agent "${clip(a.label)}" (${a.agentId})`;
+      // Started by another agent of the session: the session's main conversation can still stop it (see stopAgentProblem).
+      const parent = a.parentAgentId && STOPPABLE_AGENT_RE.test(a.parentAgentId) ? a.parentAgentId : undefined;
+      const parentLabel = parent ? store.getSessionAgent(a.sessionId, parent)?.label : undefined;
+      const by = parent ? `Another agent of the session started it (${parentLabel ? `"${clip(parentLabel, 60)}", ` : ''}${parent}). The session` : 'The Claude Code session that started it';
       const ok = await vscode.window.showWarningMessage(
         plainNotice(`Stop the ${label}?`),
         {
           modal: true,
-          detail: `The Claude Code session that started it (${a.sessionId.slice(0, 8)}) is asked to call TaskStop with task_id "${a.agentId}" (through the hook bridge, or the prefilled chat). The agent is interrupted; its transcript so far is kept.`,
+          detail: plainNotice(`${by} (${a.sessionId.slice(0, 8)}) is asked to call TaskStop with task_id "${a.agentId}" (through the hook bridge, or the prefilled chat). The agent is interrupted; its transcript so far is kept.`),
         },
         'Stop',
       );
       if (ok !== 'Stop') return;
-      await control.stopTask({ project: a.project, sessionId: a.sessionId, taskId: a.agentId, label });
+      await control.stopTask({ project: a.project, sessionId: a.sessionId, taskId: a.agentId, label, ...(parent ? { startedBy: parent } : {}) });
     }),
   );
 }

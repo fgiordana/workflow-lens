@@ -10,7 +10,7 @@ import { emptyTokens } from '../src/shared/protocol';
 import { emptyCost } from '../src/shared/pricing';
 import { argsPreview, findGroup, groupRunTarget, parseLibraryAction, type LibraryScript } from '../src/shared/library';
 import { compareCandidates, compareRuns, fmtDelta, outputDocument, ratio } from '../src/shared/compare';
-import { plainNotice, stopAgentProblem, stopTaskProblem, taskLabel } from '../src/shared/remote';
+import { killTaskProblem, plainNotice, stopAgentProblem, stopTaskProblem, taskLabel } from '../src/shared/remote';
 import { MetaCache, buildLibrary, listSavedWorkflows, listSessionScripts, scriptId, type FoundScript } from '../src/data/library';
 import { BackgroundTaskTracker, launchInput } from '../src/data/tasks';
 import { SAVED_WORKFLOW_FILE_RE, parseRunScriptName, projectWorkflowsDir, userWorkflowsDir } from '../bridge/claude-layout.mjs';
@@ -302,8 +302,20 @@ test('remote: only running tasks and background agents with ids TaskStop takes c
   assert.match(stopAgentProblem(a({ background: false })), /foreground agent/);
   assert.match(stopAgentProblem(a({ status: 'done' })), /not running/);
   assert.match(stopAgentProblem(a({ agentId: 'my-agent' })), /not one TaskStop takes/);
-  assert.match(stopAgentProblem(a({ parentAgentId: 'afedcba9876543210' })), /another agent started it/);
+  // an agent another agent of the session started can be stopped by the session (TaskStop is per session)
+  assert.equal(stopAgentProblem(a({ parentAgentId: 'afedcba9876543210' })), '');
   assert.match(stopAgentProblem(undefined), /no longer known/);
+});
+
+test('remote: Kill process… is offered for background shell commands with an output file only', () => {
+  const t = (o: Partial<BackgroundTaskView>) => ({ id: 'b1x2y3z4w', kind: 'bash', status: 'running', outputSize: 10, ...o }) as BackgroundTaskView;
+  assert.equal(killTaskProblem(t({})), '');
+  assert.equal(killTaskProblem(t({ status: 'completed' })), '', 'a finished command may have left processes that still write its output');
+  assert.equal(killTaskProblem(t({ status: 'unknown' })), '', 'its session closed');
+  assert.match(killTaskProblem(t({ kind: 'monitor' })), /Monitor.*use Stop/);
+  assert.match(killTaskProblem(t({ kind: 'other' })), /only background shell commands/);
+  assert.match(killTaskProblem(t({ outputSize: undefined })), /output file/);
+  assert.match(killTaskProblem(undefined), /no longer known/);
 });
 
 test('remote: notification text cannot form command links', () => {
@@ -311,4 +323,5 @@ test('remote: notification text cannot form command links', () => {
   assert.equal(plainNotice('a\nb\u0007c\u009bd'), 'a b c d');
   assert.equal(plainNotice('[x]\n(command:y)'), '[x] (command:y)');
   assert.ok(!/\]\(/.test(plainNotice('[a](b)[c](d)](')));
+  assert.equal(plainNotice('run \u202etxt.exe\u202c now\u200b\u2066x\u2069'), 'run txt.exe nowx', 'bidirectional and zero-width formatting is dropped');
 });

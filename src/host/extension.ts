@@ -20,6 +20,7 @@ import type { RunAction } from './bridge';
 import { registerCompareCommands } from './compare';
 import { LibraryModel, registerLibraryCommands, restartArgs } from './library';
 import { registerRemoteCommands } from './remote';
+import { registerKillCommands } from './kill';
 
 export function activate(ctx: vscode.ExtensionContext) {
   const cfg = () => vscode.workspace.getConfiguration('workflowLens');
@@ -234,6 +235,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(library);
   registerLibraryCommands(ctx, library, store, control);
   registerRemoteCommands(ctx, store, control);
+  registerKillCommands(ctx, store, () => path.dirname(projectsDir()));
   registerCompareCommands(ctx, store, (runIds) => showPanel({ section: 'runs', runId: runIds[0] }).compare(runIds));
   registerCodeCommands(ctx, code, () => showPanel({ section: 'code' }));
   /** Agent reference of a tree node (any of the three trees) or a reference passed directly. */

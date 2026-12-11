@@ -583,6 +583,11 @@ export class DashboardPanel implements vscode.Disposable {
         if (ref) void vscode.commands.executeCommand('workflowLens.stopAgent', ref);
         break;
       }
+      case 'killTask': {
+        const ref = parseTaskRef(m);
+        if (ref) void vscode.commands.executeCommand('workflowLens.killTask', ref);
+        break;
+      }
       case 'libraryVisible': {
         const lib = DashboardPanel.library;
         const on = m.visible === true;

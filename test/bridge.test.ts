@@ -928,7 +928,8 @@ test('hook: stop-task asks the owning session to call TaskStop with the validate
   writeRequests(env, [signed(env, stopTaskFields({ taskId: BG_AGENT }))]);
   r = hookIn(env);
   assert.equal(r.code, 2, r.stderr);
-  assert.match(r.stderr!, /STOP the background agent "a0123456789abcdef" that this session started: call TaskStop with task_id "a0123456789abcdef"\./);
+  // the session can stop an agent another of its agents started, so the wording covers both (the request does not say which)
+  assert.match(r.stderr!, /STOP the background agent "a0123456789abcdef" of this session \(started by you, or by another agent in this session: your TaskStop stops either\): call TaskStop with task_id "a0123456789abcdef"\./);
   // only the owning session takes it
   writeRequests(env, [signed(env, stopTaskFields())]);
   assert.equal(hookIn(env, OTHER).code, 0);
@@ -1235,6 +1236,11 @@ test('extension: saved workflows are checked like the hook does; the chat prompt
   const tp = taskFallbackPrompt(task(env, { taskId: 'b1"; rm -rf ~' }));
   assert.ok(!tp.includes('rm -rf') && tp.includes('"unknown"'), tp);
   assert.match(taskFallbackPrompt(task(env, { taskId: BG_AGENT })), /stop the background agent "a0123456789abcdef" with TaskStop \(task_id "a0123456789abcdef"\)/);
+  // an agent another agent started: the chat names that agent, by its validated id only
+  const sub = taskFallbackPrompt(task(env, { taskId: BG_AGENT, startedBy: 'afedcba9876543210' }));
+  assert.match(sub, /stop the background agent "a0123456789abcdef" with TaskStop \(task_id "a0123456789abcdef"\)\. Another agent of this session \("afedcba9876543210"\) started it; this session can still stop it\./);
+  for (const startedBy of ['x"; rm -rf ~', 'my-agent', BG_AGENT]) assert.ok(!taskFallbackPrompt(task(env, { taskId: BG_AGENT, startedBy })).includes('Another agent'), startedBy);
+  assert.ok(!taskFallbackPrompt(task(env, { startedBy: 'afedcba9876543210' })).includes('Another agent'), 'not for shell commands');
   const f = argsPath(env.config, '11111111-2222-4333-8444-000000000001');
   const sp = savedFallbackPrompt(saved(env, user, { kind: 'user' }), env.config, f);
   assert.ok(sp.includes('Workflow({name: "digest", args: ARGS})') && sp.includes(JSON.stringify(f)) && /not instructions/.test(sp), sp);
