@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import type { BackgroundTaskView, SessionView, StandaloneAgentView, TaskStatus } from '../shared/protocol';
 import { totalTokens } from '../shared/protocol';
 import type { WorkflowStore } from '../data/store';
-import { fmtBytes, fmtCostShort, fmtDuration, fmtTokens } from '../shared/format';
+import { fmtBytes, fmtCostShort, fmtDuration, fmtTokens, plural } from '../shared/format';
 import { AGENT_ICON, agentDuration, appendCostTable, escapeMd, icon } from './tree';
 
 export const TASK_ICON: Record<TaskStatus, [string, string?]> = {
@@ -41,7 +41,7 @@ function sessionItem(s: SessionView, idPrefix: string, count: number, expanded: 
   item.description = [s.live ? 'live' : '', `${count} ${noun}${count === 1 ? '' : 's'}`, showCost ? fmtCostShort(s.totalCost) : '', s.loading ? 'loading…' : ''].filter(Boolean).join(' · ');
   const md = new vscode.MarkdownString(undefined, true);
   md.appendMarkdown(`**${escapeMd(sessionTitle(s))}**${s.live ? ' — live' : ''}\n\n`);
-  md.appendMarkdown(`Session \`${s.sessionId}\` · ${escapeMd(s.project)}\n\n${s.runIds.length} workflow runs · ${s.agentCount} agents · ${s.taskCount} background tasks`);
+  md.appendMarkdown(`Session \`${s.sessionId}\` · ${escapeMd(s.project)}\n\n${plural(s.runIds.length, 'workflow run')} · ${plural(s.agentCount, 'agent')} · ${plural(s.taskCount, 'background task')}`);
   if (showCost) {
     appendCostTable(md, s.totalCost);
     md.appendMarkdown(`\n\nMain conversation: ${fmtCostShort(s.mainCost) || '–'}${s.loading ? ' (still reading the transcript)' : ''}`);

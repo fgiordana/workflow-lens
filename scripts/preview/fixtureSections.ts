@@ -203,7 +203,7 @@ export function buildSpend(t: Clock, runs: RunView[]): Record<SpendRange, SpendV
       loading: false,
       readBytes: 1_934_000_000,
       totalBytes: 1_934_000_000,
-      files: 612,
+      files: 1_612,
       firstDay,
       now: t.now,
     };
@@ -374,8 +374,8 @@ export function buildHealth(t: Clock): HealthView {
       kind: 'api',
       cls: 'retry 529',
       title: 'Overloaded',
-      count: 11,
-      sessions: 3,
+      count: 1_240,
+      sessions: 14,
       examples: [ex('api-1', 130, S.flaky, API, 'API Error (529 overloaded_error): Overloaded · retrying in 4 seconds (attempt 2/10)')],
       fix: { kind: 'hint', text: 'The API was overloaded and Claude Code retried the request. Nothing to change unless it keeps happening.' },
     }),
@@ -449,7 +449,7 @@ export function buildHealth(t: Clock): HealthView {
       line: 9,
       runs: stats([run('p1', 'ok', 8, 'PostToolUse:Edit', { durationMs: 1_840 }), run('p2', 'timeout', 120, 'PostToolUse:Write', { durationMs: 20_000, output: 'Hook timed out after 20 s' }), run('p3', 'ok', 125, 'PostToolUse:Edit', { durationMs: 2_310 })], { count: 57, failures: 1 }),
     },
-    { id: H.chime, event: 'Stop', type: 'command', command: 'afplay /System/Library/Sounds/Glass.aiff', async: true, source: 'user', file: userFile, display: '~/.claude/settings.json', line: 31, runs: stats([run('c1', 'ok', 4, 'Stop', { durationMs: 1_020 }), run('c2', 'ok', 55, 'Stop', { durationMs: 990 })], { count: 118, failures: 0 }) },
+    { id: H.chime, event: 'Stop', type: 'command', command: 'afplay /System/Library/Sounds/Glass.aiff', async: true, source: 'user', file: userFile, display: '~/.claude/settings.json', line: 31, runs: stats([run('c1', 'ok', 4, 'Stop', { durationMs: 1_020 }), run('c2', 'ok', 55, 'Stop', { durationMs: 990 })], { count: 1_180, failures: 0 }) },
     {
       id: H.http,
       event: 'SessionStart',
@@ -479,7 +479,7 @@ export function buildHealth(t: Clock): HealthView {
     { id: H.audit, event: 'PreToolUse', matcher: 'Bash', type: 'mcp_tool', server: 'audit', tool: 'log_event', if: 'Bash(git push:*)', source: 'managed', file: managedFile, display: managedFile, line: 6 },
   ];
   const servers: McpServerView[] = [
-    { id: hid('m', 'github'), name: 'github', type: 'stdio', target: 'npx -y @modelcontextprotocol/server-github', envNames: ['GITHUB_PERSONAL_ACCESS_TOKEN'], scopes: [{ scope: 'user', file: `${HOME}/.claude.json`, display: '~/.claude.json', line: 12 }], configured: true, status: 'connected', lastConnectedAt: t.m(3), lastConnectedSession: S.main, tools: 26, calls: 41, callErrors: 1, projects: [API.cwd, WEB.cwd] },
+    { id: hid('m', 'github'), name: 'github', type: 'stdio', target: 'npx -y @modelcontextprotocol/server-github', envNames: ['GITHUB_PERSONAL_ACCESS_TOKEN'], scopes: [{ scope: 'user', file: `${HOME}/.claude.json`, display: '~/.claude.json', line: 12 }], configured: true, status: 'connected', lastConnectedAt: t.m(3), lastConnectedSession: S.main, tools: 26, calls: 1_520, callErrors: 1, projects: [API.cwd, WEB.cwd] },
     {
       id: hid('m', 'linear'),
       name: 'linear',
@@ -964,7 +964,7 @@ export function buildCode(t: Clock, runs: RunView[], agents: StandaloneAgentView
     },
     { sessionId: S.web, project: WEB.slug, title: 'Dark mode for the settings page', live: true, lastAt: t.h(25.4), prs: [P.web, P.gone], commits: [commit('c6', 'feat(settings): dark mode toggle', 'feat/dark-settings', WEB.cwd, t.h(25.6), { kind: 'session', sessionId: S.web })], fileCount: 9 },
     { sessionId: S.release, project: API.slug, title: 'Release notes for 3.2', live: false, lastAt: t.h(49), prs: [P.release], commits: [commit('c7', 'docs: release notes for 3.2', 'docs/release-3.2', `${API.cwd}/.claude/worktrees/docs-release-3.2`, t.h(49.5), { kind: 'session', sessionId: S.release })], fileCount: 2 },
-    { sessionId: S.audit, project: API.slug, title: 'Audit logging for admin actions', live: false, lastAt: t.d(5), prs: [P.spike, P.auth], commits: [], fileCount: 7 },
+    { sessionId: S.audit, project: API.slug, title: 'Audit logging for admin actions', live: false, lastAt: t.d(5), prs: [P.spike, P.auth], commits: [], fileCount: 1_031 },
     { sessionId: S.plan, project: API.slug, title: 'Plan the v2 API migration', live: true, lastAt: t.m(9), prs: [], commits: [], fileCount: 1 },
   ];
   const allSessions: SessionCode[] = [
@@ -1087,7 +1087,7 @@ export function buildCode(t: Clock, runs: RunView[], agents: StandaloneAgentView
     configDir: CONFIG_DIR,
     projectsDir: PROJECTS_DIR,
     projects: [
-      proj(API, 1_920_000_000, 214, [ss('a1', 182_000_000, 5, { sessionId: S.audit, title: 'Audit logging for admin actions' }), ss('a2', 131_000_000, 0, { sessionId: S.main, live: true, title: 'Refactor the auth middleware' }), ss('a3', 96_000_000, 40), ss('a4', 71_000_000, 75), ss('a5', 64_000_000, 120)]),
+      proj(API, 1_920_000_000, 1_214, [ss('a1', 182_000_000, 5, { sessionId: S.audit, title: 'Audit logging for admin actions' }), ss('a2', 131_000_000, 0, { sessionId: S.main, live: true, title: 'Refactor the auth middleware' }), ss('a3', 96_000_000, 40), ss('a4', 71_000_000, 75), ss('a5', 64_000_000, 120)]),
       proj(WEB, 431_000_000, 88, [ss('w1', 52_000_000, 1, { sessionId: S.web, live: true, title: 'Dark mode for the settings page' }), ss('w2', 31_000_000, 66)]),
       proj(BILLING, 96_400_000, 23, [ss('b1', 18_000_000, 6, { sessionId: S.spike }), ss('b2', 9_100_000, 0, { sessionId: S.billing, live: true })]),
       proj(TIDY, 12_800_000, 7, [ss('t1', 4_200_000, 0, { sessionId: S.deps, live: true })], { partial: true }),

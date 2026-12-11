@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildFixture } from '../scripts/preview/fixture';
 import { R } from '../scripts/preview/fixtureCore';
+import type { Section } from '../src/shared/protocol';
 import { mountWebview, walkSections } from './previewRender';
 
 const fx = buildFixture(Date.UTC(2026, 11, 10, 15, 30));
@@ -35,6 +36,24 @@ test('every section renders its fixture data without errors', async () => {
     for (const w of words) assert.ok(text.includes(w), `${(msg as { section?: string }).section}: "${w}" is not shown`);
   }
   assert.deepEqual(h.errors, []);
+});
+
+test('counts have thousands separators and agree with their noun', async () => {
+  const expect: Array<[Section, string[]]> = [
+    ['tasks', ['1,105 events']],
+    ['agents', ['1,033 tools']],
+    ['spend', ['Per-run budget $5.00: 1 run or agent over it in this range.']],
+    ['health', ['1,240', '1,241', '1,288']],
+    ['code', ['1,031']],
+  ];
+  for (const [section, words] of expect) {
+    await h.post({ type: 'select', section });
+    h.check(section);
+    const text = h.text();
+    for (const w of words) assert.ok(text.includes(w), `${section}: "${w}" is not shown`);
+  }
+  assert.deepEqual(h.errors, []);
+  assert.deepEqual(h.problems, []);
 });
 
 test('walking every section, tab and list item: no runtime errors, no NaN / undefined on screen', async (t) => {

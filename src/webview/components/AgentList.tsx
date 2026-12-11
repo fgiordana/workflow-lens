@@ -1,5 +1,5 @@
 import type { AgentRef, SessionView, StandaloneAgentView } from '../../shared/protocol';
-import { fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtDuration, fmtTokens, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
@@ -89,7 +89,7 @@ function AgentCard({ agent: a, depth, now, selected, onClick }: { agent: Standal
         <span class="ellipsis">{a.agentType}</span>
         {a.background && <span>background</span>}
         <span>{s.label}</span>
-        {a.toolCalls > 0 && <span>{a.toolCalls} tools</span>}
+        {a.toolCalls > 0 && <span>{plural(a.toolCalls, 'tool')}</span>}
         {!a.toolCalls && a.tokens.output > 0 && <span>{fmtTokens(a.tokens.output)} out</span>}
         <CostBadge cost={a.cost} />
         <SkillChips uses={a.skills} max={2} />

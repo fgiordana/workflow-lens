@@ -489,8 +489,8 @@ export function requestsFor(d: AgentDetail): RequestsView | null {
   return {
     rows: rows.slice().reverse(),
     summary: { calls: 3, noResponse: 0, tokens, usd: rows.reduce((n, r) => n + (r.response.usd ?? 0), 0), unpricedTokens: 0, cacheHitRate: tokens.cacheRead / (tokens.input + tokens.cacheRead + tokens.cacheWrite), models: [{ model, calls: 3 }], firstAt: rows[0].at, lastAt: rows[2].at },
-    total: 3,
-    olderUnlisted: 0,
+    total: 1_250,
+    olderUnlisted: 1_247,
     maxRows: 25,
     skippedBytes: 0,
     fileBytes: 182_400,
@@ -539,7 +539,7 @@ function buildTasks(t: Clock): { tasks: BackgroundTaskView[]; outputs: Record<st
       status: 'running',
       startedAt: t.m(33),
       lastActivity: t.m(2),
-      events: 5,
+      events: 1_105,
       lastEvent: 'checkout-e2e: in progress (3/4 shards done)',
       outputSize: 6_920,
       outputMtime: t.m(2),
@@ -741,7 +741,7 @@ function buildAgents(t: Clock): StandaloneAgentView[] {
       status: 'running',
       start: t.m(21),
       last: t.s(40),
-      tools: 33,
+      tools: 1_033,
       tokens: tok(11_000, 380_000, 36_000, 6_100, 2_400),
       lastAction: 'Bash: Run the checkout tests 20 times',
       children: [

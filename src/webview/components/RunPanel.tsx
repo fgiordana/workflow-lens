@@ -1,7 +1,7 @@
 import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView, SkillDefinition, SkillRef, SkillUse } from '../../shared/protocol';
 import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { bridgeBadge } from '../../shared/bridge';
-import { fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtClock, fmtCost, fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
 import { buttonProps } from '../a11y';
 import { onTablistKey } from '../hooks';
@@ -47,7 +47,7 @@ export function RunPanel(props: {
         <div class="run-title-row">
           <h1>{r.name}</h1>
           <StatusPill status={r.status} />
-          {r.launches > 1 && <span class="chip" title="The run was relaunched (resumed) this many times">{r.launches} launches</span>}
+          {r.launches > 1 && <span class="chip" title="The run was relaunched (resumed) this many times">{fmtCount(r.launches)} launches</span>}
         </div>
         {r.description && <p class="run-desc">{r.description}</p>}
         <div class="run-ids">
@@ -65,8 +65,8 @@ export function RunPanel(props: {
         </div>
         <div class="stats">
           <Stat label="Elapsed" value={elapsed} sub={r.endedAt ? 'final' : undefined} />
-          <Stat label="Agents" value={`${r.totals.agentsDone}/${r.totals.agentsTotal}`} sub={running ? `${running} running` : undefined} />
-          <Stat label="Tool calls" value={String(r.totals.toolCalls)} />
+          <Stat label="Agents" value={`${fmtCount(r.totals.agentsDone)}/${fmtCount(r.totals.agentsTotal)}`} sub={running ? `${fmtCount(running)} running` : undefined} />
+          <Stat label="Tool calls" value={fmtCount(r.totals.toolCalls)} />
           <Stat label="Output tokens" value={fmtTokens(tok.output)} sub={tok.thinking ? `${fmtTokens(tok.thinking)} thinking` : undefined} />
           <Stat label="Total tokens" value={fmtTokens(totalTokens(tok))} sub={`${fmtTokens(tok.cacheRead)} cached`} title="input + cache read + cache write + output" />
           {showCost && (
@@ -197,7 +197,9 @@ export function RequestBanner({ req }: { req: ControlRequestState }) {
 
 function Timeline({ run: r, now, selected, onSelect }: { run: RunView; now: number; selected: string | null; onSelect: (k: string | null) => void }) {
   const showCost = useShowCost();
-  if (!r.agents.length) return <Empty icon="loading~spin" title="Waiting for the first agent…" />;
+  if (!r.agents.length) {
+    return r.status === 'running' || r.status === 'stalled' ? <Empty icon="loading~spin" title="Waiting for the first agent…" /> : <Empty icon="organization" title="No agent ran" />;
+  }
   const live = r.agents.filter((a) => !a.cached);
   const t0 = r.startedAt ?? Math.min(...live.map((a) => a.startedAt ?? now));
   const t1 = Math.max(r.endedAt ?? 0, isActive(r) ? now : 0, ...live.map((a) => a.endedAt ?? a.lastActivity ?? 0), t0 + 60_000);

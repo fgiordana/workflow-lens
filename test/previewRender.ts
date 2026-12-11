@@ -12,6 +12,11 @@ import type { HostToWebview, Section } from '../src/shared/protocol';
 export const SECTIONS: Section[] = ['runs', 'tasks', 'agents', 'defs', 'skills', 'sessions', 'spend', 'health', 'context', 'code'];
 // Values that leaked as text, and a duplicated "ago" (fmtAgo already ends with it).
 const BAD_TEXT = /\bNaN\b|\bundefined\b|\[object Object\]|\bInfinity\b|\bago ago\b|just now ago/;
+// A count and a noun that disagree ("1 runs", "1 run or agents") or a count without thousands
+// separators ("1180 runs"). Up to two words may sit between them ("1 older events").
+const COUNT_NOUNS = 'runs|agents|files|sessions|events|tools|calls|problems|loads|issues|entries|lines|errors|failures|hooks|scripts|commits|messages|blocks|definitions|skills|days|tasks|times|workflows|repos|projects|transcripts|folders|worktrees|chars';
+const BAD_COUNT = new RegExp(`(?<![\\d.,:])(?:1|\\d{4,}) (?:[a-z]+ ){0,2}(?:${COUNT_NOUNS})\\b`);
+const badText = (t: string) => BAD_TEXT.exec(t) ?? BAD_COUNT.exec(t);
 const CHECKED_ATTRS = ['title', 'aria-label', 'placeholder', 'alt', 'class', 'value'];
 
 export interface Harness {
@@ -98,19 +103,19 @@ export function mountWebview(fx: PreviewFixture, query = ''): Harness {
       h.steps++;
       const visit = (n: FakeNode) => {
         if (n instanceof FakeText) {
-          const m = BAD_TEXT.exec(n.data);
+          const m = badText(n.data);
           if (m) note(step, where(n.parentNode), n.data, m.index);
           return;
         }
         if (!(n instanceof FakeElement)) return;
         for (const a of CHECKED_ATTRS) {
           const v = n.getAttribute(a);
-          const m = v && BAD_TEXT.exec(v);
+          const m = v && badText(v);
           if (m) note(step, `${where(n)} [${a}]`, v, m.index);
         }
         if (n.innerHTML) {
           const t = n.textContent;
-          const m = BAD_TEXT.exec(t);
+          const m = badText(t);
           if (m) note(step, `${where(n)} (html)`, t, m.index);
         }
         n.childNodes.forEach(visit);

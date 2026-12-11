@@ -3,7 +3,7 @@
 // in VS Code's diff editor.
 import type { RunView } from '../../shared/protocol';
 import { compareRuns, delta, fmtDelta, ratio, type AgentFigures, type PhaseFigures } from '../../shared/compare';
-import { fmtClock, fmtDuration, fmtTokens, fmtUsd } from '../../shared/format';
+import { fmtClock, fmtCount, fmtDuration, fmtTokens, fmtUsd } from '../../shared/format';
 import { post } from '../vscode';
 import { AGENT_STATUS, Icon, StatusPill } from './common';
 import { useShowCost } from './Cost';
@@ -11,7 +11,7 @@ import { useShowCost } from './Cost';
 const dur = (n: number) => fmtDuration(n);
 const tok = (n: number) => fmtTokens(n);
 const usd = (n: number) => fmtUsd(n);
-const int = (n: number) => String(Math.round(n));
+const int = (n: number) => fmtCount(n);
 
 /** A difference cell: signed value, a percentage, and a tone (more time / tokens / cost is "up"). */
 function Delta({ a, b, fmt, pct = true }: { a?: number; b?: number; fmt: (n: number) => string; pct?: boolean }) {
@@ -203,7 +203,7 @@ export function CompareView(props: { a: RunView; b: RunView; now: number; onClos
   );
 }
 
-const phaseCount = (f?: PhaseFigures) => (f ? `${f.agents}${f.failed ? ` (${f.failed} failed)` : ''}` : '–');
+const phaseCount = (f?: PhaseFigures) => (f ? `${fmtCount(f.agents)}${f.failed ? ` (${fmtCount(f.failed)} failed)` : ''}` : '–');
 
 function AgentStatusCell({ f }: { f?: AgentFigures }) {
   if (!f) return <td class="muted">absent</td>;

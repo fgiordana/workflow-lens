@@ -1,6 +1,6 @@
 import type { AgentRef, SkillDefinition, SkillRef, SkillSource, SkillUse, SkillUser } from '../../shared/protocol';
 import { SKILL_SOURCES, SKILL_SOURCE_LABEL, sameSkill, shortSkillName, skillForName, skillNames, skillRef as refOf, usageSummary, usedSkillNames } from '../../shared/skills';
-import { fmtAgo, fmtTokens, fmtUsd } from '../../shared/format';
+import { fmtAgo, fmtCount, fmtTokens, fmtUsd, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import { Markdown } from '../markdown';
@@ -68,7 +68,7 @@ function Flags({ skill: s }: { skill: SkillDefinition }) {
 
 // ---------------------------------------------------------------- sidebar list
 
-export function SkillList(props: { skills: SkillDefinition[]; ui: UiState; onUi: (p: Partial<UiState>) => void; onSelect: (r: SkillRef) => void }) {
+export function SkillList(props: { skills: SkillDefinition[]; loaded: boolean; ui: UiState; onUi: (p: Partial<UiState>) => void; onSelect: (r: SkillRef) => void }) {
   const { skills, ui } = props;
   const shown = filterSkills(skills, ui);
   // Keyboard order is the visual order (grouped by source).
@@ -108,7 +108,7 @@ export function SkillList(props: { skills: SkillDefinition[]; ui: UiState; onUi:
               <div class="group-head" id={`skill-group-${src}`} role="presentation" title={SOURCE_HELP[src]}>
                 <span class="ellipsis">{GROUP_LABEL[src]}</span>
                 <span class="grow" />
-                <span class="count-plain">{list.length}</span>
+                <span class="count-plain">{fmtCount(list.length)}</span>
               </div>
               {list.map((s) => (
                 <SkillCard key={skillKey(s)} skill={s} selected={s === active} onClick={() => props.onSelect(refOf(s))} />
@@ -118,7 +118,7 @@ export function SkillList(props: { skills: SkillDefinition[]; ui: UiState; onUi:
         </div>
       ) : (
         <div class="run-list">
-          <div class="muted pad">{skills.length ? 'No skills match.' : 'No skills found yet.'}</div>
+          <div class="muted pad">{skills.length ? 'No skills match.' : props.loaded ? 'No skills found yet.' : 'Loading…'}</div>
         </div>
       )}
     </>
@@ -158,7 +158,7 @@ function SkillCard({ skill: s, selected, onClick }: { skill: SkillDefinition; se
 
 // ---------------------------------------------------------------- overview table
 
-export function SkillsOverview({ skills, projectScope, onSelect }: { skills: SkillDefinition[]; projectScope: boolean; onSelect: (r: SkillRef) => void }) {
+export function SkillsOverview({ skills, loaded, projectScope, onSelect }: { skills: SkillDefinition[]; loaded: boolean; projectScope: boolean; onSelect: (r: SkillRef) => void }) {
   const showCost = useShowCost();
   const count = (src: SkillSource) => skills.filter((s) => s.source === src).length;
   const effective = skills.filter((s) => !s.shadowedBy);
@@ -178,12 +178,12 @@ export function SkillsOverview({ skills, projectScope, onSelect }: { skills: Ski
           {!projectScope && ' Open a folder to create project skills.'}
         </p>
         <div class="stats">
-          {projectScope && <Stat label="Project" value={String(count('project'))} title={SOURCE_HELP.project} />}
-          <Stat label="User" value={String(count('user'))} title={SOURCE_HELP.user} />
-          <Stat label="Plugin" value={String(count('plugin'))} title={SOURCE_HELP.plugin} />
-          {count('listed') > 0 && <Stat label="Listed only" value={String(count('listed'))} title={SOURCE_HELP.listed} />}
-          <Stat label="Used recently" value={String(used.length)} sub={`${used.reduce((n, s) => n + uses(s), 0)} loads`} title="Skills loaded in the tracked sessions" />
-          <Stat label="Unused" value={String(effective.length - used.length)} title="Offered skills no tracked session loaded (filter the list with “unused”)" />
+          {projectScope && <Stat label="Project" value={fmtCount(count('project'))} title={SOURCE_HELP.project} />}
+          <Stat label="User" value={fmtCount(count('user'))} title={SOURCE_HELP.user} />
+          <Stat label="Plugin" value={fmtCount(count('plugin'))} title={SOURCE_HELP.plugin} />
+          {count('listed') > 0 && <Stat label="Listed only" value={fmtCount(count('listed'))} title={SOURCE_HELP.listed} />}
+          <Stat label="Used recently" value={fmtCount(used.length)} sub={plural(used.reduce((n, s) => n + uses(s), 0), 'load')} title="Skills loaded in the tracked sessions" />
+          <Stat label="Unused" value={fmtCount(effective.length - used.length)} title="Offered skills no tracked session loaded (filter the list with “unused”)" />
           {tokens > 0 && <Stat label="Loaded" value={tokensText(tokens)} sub="tokens" title={COST_HELP} />}
           {showCost && tokens > 0 && <Stat label="Est. cost" value={usdText(usd, unpriced)} title={COST_HELP} />}
         </div>
@@ -197,7 +197,9 @@ export function SkillsOverview({ skills, projectScope, onSelect }: { skills: Ski
         </div>
       </header>
       <div class="tab-body">
-        {!skills.length ? (
+        {!skills.length && !loaded ? (
+          <Empty icon="loading~spin" title="Loading skills…" />
+        ) : !skills.length ? (
           <Empty icon="mortar-board" title="No skills found">
             Create one with New skill: it becomes a folder with a SKILL.md in .claude/skills/ (project) or ~/.claude/skills/ (user).
           </Empty>
@@ -432,7 +434,7 @@ export function SkillPanel(props: {
                     {who.label}
                     {who.context && <span class="muted"> · {who.context}</span>}
                   </span>
-                  <span class="muted num">{who.count}×</span>
+                  <span class="muted num">{fmtCount(who.count)}×</span>
                   <span class="muted num">{who.lastAt ? fmtAgo(now - who.lastAt) : ''}</span>
                 </>
               );
@@ -466,7 +468,7 @@ export function SkillPanel(props: {
                   </li>
                 ))}
                 {(s.filesTruncated || (s.fileCount ?? 0) > Math.min(s.files.length, MAX_FILES_SHOWN)) && (
-                  <li class="muted">… {s.fileCount !== undefined ? `${s.fileCount} files in all` : 'more files'}: reveal the folder to see them.</li>
+                  <li class="muted">… {s.fileCount !== undefined ? `${plural(s.fileCount, 'file')} in all` : 'more files'}: reveal the folder to see them.</li>
                 )}
               </ul>
             ) : (

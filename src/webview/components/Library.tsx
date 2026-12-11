@@ -3,7 +3,7 @@
 // args it used. Actions go to the host by script id; it resolves them again and confirms runs.
 import type { ControlRequestState, RunView } from '../../shared/protocol';
 import { groupRunTarget, type LibraryGroup, type LibraryRun, type LibraryScript, type LibraryView } from '../../shared/library';
-import { fmtAgo, fmtClock, fmtDuration } from '../../shared/format';
+import { fmtAgo, fmtClock, fmtCount, fmtDuration, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
@@ -82,10 +82,10 @@ export function LibraryList(props: { view: LibraryView | null; ui: UiState; now:
                     </span>
                   ))}
                   <span>
-                    {g.runs.length} run{g.runs.length === 1 ? '' : 's'}
+                    {plural(g.runs.length, 'run')}
                   </span>
                   <span>
-                    {g.scripts.length} script{g.scripts.length === 1 ? '' : 's'}
+                    {plural(g.scripts.length, 'script')}
                   </span>
                 </div>
               </div>
@@ -108,7 +108,7 @@ export function LibraryOverview({ view }: { view: LibraryView | null }) {
   return (
     <Empty icon="library" title={view.groups.length ? 'Select a workflow' : 'No workflow scripts yet'}>
       <p>
-        {saved} saved workflow{saved === 1 ? '' : 's'} and the scripts of past runs, grouped by workflow name. Saved workflows are read from{' '}
+        {plural(saved, 'saved workflow')} and the scripts of past runs, grouped by workflow name. Saved workflows are read from{' '}
         {view.folders.map((f, i) => (
           <>
             {i ? (i === view.folders.length - 1 ? ' and ' : ', ') : ''}
@@ -160,8 +160,8 @@ export function LibraryPanel(props: { group: LibraryGroup; requests: ControlRequ
           </button>
         </div>
         <div class="stats">
-          <Stat label="Runs" value={String(g.runs.length)} sub={g.runs.some((r) => r.status === 'running') ? 'running' : undefined} />
-          <Stat label="Scripts" value={String(g.scripts.length)} sub={saved.length ? `${saved.length} saved` : undefined} />
+          <Stat label="Runs" value={fmtCount(g.runs.length)} sub={g.runs.some((r) => r.status === 'running') ? 'running' : undefined} />
+          <Stat label="Scripts" value={fmtCount(g.scripts.length)} sub={saved.length ? `${fmtCount(saved.length)} saved` : undefined} />
           <Stat label="Last" value={g.lastAt ? fmtAgo(now - g.lastAt) : '–'} />
         </div>
         <div class="actions">
