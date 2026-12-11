@@ -3,6 +3,7 @@ test/**
 scripts/**
 preview/**
 dist-test/**
+dist/preview.js
 node_modules/**
 **/*.map
 esbuild.mjs

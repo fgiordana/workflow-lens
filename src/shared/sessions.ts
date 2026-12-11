@@ -141,12 +141,41 @@ const MILLION = new Set([
   'claude-haiku-5-5',
 ]);
 
-/** The context window of a model (an estimate; undefined without a model). */
+/** Model families Claude Code accepts as bare aliases (`opus`, `sonnet[1m]`, …). */
+const FAMILIES = new Set(['opus', 'sonnet', 'haiku', 'fable', 'mythos']);
+
+/** The newest model of an alias's family (MILLION lists newest first); undefined if `id` is not an alias. */
+function aliasModel(id: string): string | undefined {
+  const family = id === 'opusplan' ? 'opus' : id;
+  if (!FAMILIES.has(family)) return undefined;
+  for (const m of MILLION) if (m.startsWith(`claude-${family}-`)) return m;
+  return undefined;
+}
+
+/** A concrete Claude model id for `id` (an alias resolved), or undefined. */
+const claudeModel = (id: string | undefined) => (id ? (aliasModel(id) ?? (id.startsWith('claude-') ? id : undefined)) : undefined);
+
+/** 1M for MILLION and for releases newer than the table (family version 5 and up); 200K otherwise. */
+function windowOfId(id: string): number {
+  if (MILLION.has(id)) return 1_000_000;
+  const m = /^claude-([a-z]+)-(\d+)(?:-\d+)?$/.exec(id);
+  return m && FAMILIES.has(m[1]) && Number(m[2]) >= 5 ? 1_000_000 : 200_000;
+}
+
+/**
+ * The context window of a session's model (an estimate; undefined without a model). A `[1m]` suffix
+ * always means 1M. Otherwise the concrete model the API answered with (`message.model`) wins over the
+ * requested one, which may be a bare alias (`opus`, `sonnet[1m]`) mapped to the newest model of its
+ * family. Other ids (a gateway's own model names) get 200K; an unknown bare word such as `default`
+ * gives no estimate.
+ */
 export function contextWindowOf(model?: string, requestedModel?: string): number | undefined {
-  if (typeof requestedModel === 'string' && /\[1m\]$/i.test(requestedModel.trim())) return 1_000_000;
-  const id = normalizeModelId(requestedModel) ?? normalizeModelId(model);
-  if (!id) return undefined;
-  return MILLION.has(id) ? 1_000_000 : 200_000;
+  if ([model, requestedModel].some((m) => typeof m === 'string' && /\[1m\]$/i.test(m.trim()))) return 1_000_000;
+  const used = normalizeModelId(model);
+  const asked = normalizeModelId(requestedModel);
+  const other = [used, asked].find((m) => m?.includes('-'));
+  const id = claudeModel(used) ?? claudeModel(asked) ?? other;
+  return id ? windowOfId(id) : undefined;
 }
 
 export const STATE_LABEL: Record<SessionState, string> = {

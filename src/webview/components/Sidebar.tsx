@@ -3,6 +3,7 @@ import { useState } from 'preact/hooks';
 import type { Section, SessionView } from '../../shared/protocol';
 import { SIDEBAR_MIN, clampSidebarWidth, sidebarKeyWidth } from '../a11y';
 import { onTablistKey } from '../hooks';
+import { fmtCount, plural } from '../../shared/format';
 import type { UiState } from '../vscode';
 import { CostBadge } from './Cost';
 import { Dot, Icon } from './common';
@@ -19,14 +20,22 @@ const SECTIONS: Array<[Section, string, string]> = [
   ['context', 'Context', 'book'],
   ['code', 'Code', 'git-pull-request'],
 ];
-const TOTAL_SUFFIX: Partial<Record<Section, string>> = { defs: ' definitions', skills: ' skills', sessions: ' open sessions', health: ' kinds of problems', code: ' pull requests' };
+const TOTAL_NOUN: Partial<Record<Section, [string, string]>> = {
+  defs: ['definition', 'definitions'],
+  skills: ['skill', 'skills'],
+  sessions: ['open session', 'open sessions'],
+  health: ['kind of problem', 'kinds of problems'],
+  code: ['pull request', 'pull requests'],
+};
 /** The tooltip of a section tab: its total and its badge's meaning. */
 function sectionTitle(id: Section, label: string, total: number, running: number): string {
   if (id === 'spend') return 'Spend: estimated cost across all projects, and budgets';
   if (id === 'context') return 'Context: CLAUDE.md files, memory and effective settings';
-  if (id === 'sessions') return `${label}: ${total}${TOTAL_SUFFIX[id]} in all projects (${running} waiting for you)`;
-  if (id === 'health') return `${label}: ${total}${TOTAL_SUFFIX[id]} (${running} problems in the last 24 hours)`;
-  return `${label}: ${total}${TOTAL_SUFFIX[id] ?? ''}${id === 'skills' || id === 'code' ? '' : ` (${running} running)`}`;
+  const noun = TOTAL_NOUN[id];
+  const count = noun ? plural(total, ...noun) : fmtCount(total);
+  if (id === 'sessions') return `${label}: ${count} in all projects (${fmtCount(running)} waiting for you)`;
+  if (id === 'health') return `${label}: ${count} (${plural(running, 'problem')} in the last 24 hours)`;
+  return `${label}: ${count}${id === 'skills' || id === 'code' ? '' : ` (${fmtCount(running)} running)`}`;
 }
 
 /** Brand + section switcher at the top of the sidebar. `running` is the number of active items per section. */

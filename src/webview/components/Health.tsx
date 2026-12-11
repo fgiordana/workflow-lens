@@ -20,7 +20,7 @@ import type {
   UnmatchedHookRuns,
 } from '../../shared/health';
 import { HEALTH_RANGES, HOOK_SOURCE_LABEL, MCP_SCOPE_LABEL, PROBLEM_KINDS, PROBLEM_KIND_LABEL, defaultHealthUi, healthUiOf, problemLabel } from '../../shared/health';
-import { fmtAgo, fmtBytes, fmtDuration } from '../../shared/format';
+import { fmtAgo, fmtBytes, fmtCount, fmtDuration, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
@@ -56,7 +56,6 @@ const MCP_STATUS: Record<McpStatus, { label: string; icon: string; tone: string;
 const MCP_ORDER: McpStatus[] = ['failed', 'needs-auth', 'connected', 'pending', 'unknown'];
 const rangeLabel = (d: number) => (d === 1 ? '24 h' : `${d} days`);
 const rangeText = (d: number) => (d === 1 ? 'the last 24 hours' : `the last ${d} days`);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const shortId = (id?: string) => (id ? id.slice(0, 8) : '');
 const stamp = (t?: number) => (t ? new Date(t).toLocaleString() : '');
 /** Servers seen only in transcripts have no known transport. */
@@ -192,7 +191,7 @@ function ProblemListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiStat
           <div class="group-head" id={`hp-group-${kind}`} role="presentation" title={KIND_HELP[kind]}>
             <span class="ellipsis">{PROBLEM_KIND_LABEL[kind]}</span>
             <span class="grow" />
-            <span class="count-plain">{list.reduce((n, g) => n + g.count, 0)}</span>
+            <span class="count-plain">{fmtCount(list.reduce((n, g) => n + g.count, 0))}</span>
           </div>
           {list.map((g) => (
             <div
@@ -212,8 +211,8 @@ function ProblemListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiStat
                 </span>
               </div>
               <div class="run-card-meta">
-                <span>{g.count}×</span>
-                {g.sessions > 1 && <span>{g.sessions} sessions</span>}
+                <span>{fmtCount(g.count)}×</span>
+                {g.sessions > 1 && <span>{plural(g.sessions, 'session')}</span>}
                 <span class="ellipsis">{g.title}</span>
               </div>
             </div>
@@ -262,7 +261,7 @@ function HookListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiState; 
       </div>
       <div class="run-card-meta">
         {meta}
-        {runs ? <span>{runs.failures ? `${runs.failures}/${runs.count} failed` : `${runs.count} runs`}</span> : <span>no runs recorded</span>}
+        {runs ? <span>{runs.failures ? `${fmtCount(runs.failures)}/${fmtCount(runs.count)} failed` : plural(runs.count, 'run')}</span> : <span>no runs recorded</span>}
       </div>
     </div>
   );
@@ -273,7 +272,7 @@ function HookListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiState; 
           <div class="group-head" id={`hh-group-${event}`} role="presentation">
             <span class="ellipsis">{event}</span>
             <span class="grow" />
-            <span class="count-plain">{list.length}</span>
+            <span class="count-plain">{fmtCount(list.length)}</span>
           </div>
           {list.map((x) =>
             card(
@@ -295,7 +294,7 @@ function HookListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiState; 
           <div class="group-head" id="hh-group-unmatched" role="presentation" title="Runs recorded in transcripts that no hook in the settings files read here matches">
             <span class="ellipsis">Runs of other hooks</span>
             <span class="grow" />
-            <span class="count-plain">{unmatched.length}</span>
+            <span class="count-plain">{fmtCount(unmatched.length)}</span>
           </div>
           {unmatched.map((u) => card(u.key, u.command || '(no command recorded)', 'question', u.stats, <span>{u.event}</span>, `${u.event}: ${u.command}`))}
         </div>
@@ -325,7 +324,7 @@ function McpListBody({ view, ui, onUi, now }: { view: HealthView; ui: UiState; o
           <div class="group-head" id={`hm-group-${status}`} role="presentation" title={MCP_STATUS[status].help}>
             <span class="ellipsis">{MCP_STATUS[status].label}</span>
             <span class="grow" />
-            <span class="count-plain">{list.length}</span>
+            <span class="count-plain">{fmtCount(list.length)}</span>
           </div>
           {list.map((s) => (
             <div
@@ -415,7 +414,7 @@ export function HealthMain(props: { view: HealthView | null; ui: UiState; onUi: 
         {(['problems', 'hooks', 'mcp'] as const).map((t) => (
           <button role="tab" aria-selected={h.tab === t} class={h.tab === t ? 'on' : ''} onClick={() => setH(ui, onUi, { tab: t })}>
             <Icon name={TAB_ICON[t]} /> {TAB_LABEL[t]}{' '}
-            <span class={`count ${alert[t] ? 'tone-bg-err' : ''}`} title={alert[t] ? (t === 'problems' ? `${view.totals.last24h} in the last 24 hours` : 'Some have failures') : undefined}>
+            <span class={`count ${alert[t] ? 'tone-bg-err' : ''}`} title={alert[t] ? (t === 'problems' ? `${fmtCount(view.totals.last24h)} in the last 24 hours` : 'Some have failures') : undefined}>
               {counts[t]}
             </span>
           </button>
@@ -437,11 +436,11 @@ function ProblemsOverview({ view, now, onSelect }: { view: HealthView; now: numb
         {rangeText(view.days)}, grouped by what went wrong (paths, numbers and ids left out). Suggested fixes are only applied when you choose them and confirm the change.
       </p>
       <div class="stats">
-        <Stat label="Occurrences" value={String(view.totals.occurrences)} sub={`${view.totals.groups} kinds`} />
-        <Stat label="Last 24 hours" value={String(view.totals.last24h)} />
-        <Stat label="Sessions" value={String(view.totals.sessions)} title="Sessions with at least one problem" />
+        <Stat label="Occurrences" value={fmtCount(view.totals.occurrences)} sub={plural(view.totals.groups, 'kind')} />
+        <Stat label="Last 24 hours" value={fmtCount(view.totals.last24h)} />
+        <Stat label="Sessions" value={fmtCount(view.totals.sessions)} title="Sessions with at least one problem" />
         {PROBLEM_KINDS.filter((k) => byKind(k) > 0).map((k) => (
-          <Stat label={PROBLEM_KIND_LABEL[k]} value={String(byKind(k))} title={KIND_HELP[k]} />
+          <Stat label={PROBLEM_KIND_LABEL[k]} value={fmtCount(byKind(k))} title={KIND_HELP[k]} />
         ))}
       </div>
       {!view.problems.length ? (
@@ -476,8 +475,8 @@ function ProblemsOverview({ view, now, onSelect }: { view: HealthView; now: numb
                   </button>{' '}
                   <span class="muted">{g.title}</span>
                 </td>
-                <td class="num">{g.count}</td>
-                <td class="num">{g.sessions}</td>
+                <td class="num">{fmtCount(g.count)}</td>
+                <td class="num">{fmtCount(g.sessions)}</td>
                 <td>
                   <When at={g.lastAt} now={now} />
                 </td>
@@ -527,8 +526,8 @@ function ProblemDetail({ g, view, now, onBack, onTab }: { g: ProblemGroup; view:
       </div>
       <p class="run-desc mono health-title">{g.title}</p>
       <div class="stats">
-        <Stat label="Occurrences" value={String(g.count)} />
-        <Stat label="Sessions" value={String(g.sessions)} />
+        <Stat label="Occurrences" value={fmtCount(g.count)} />
+        <Stat label="Sessions" value={fmtCount(g.sessions)} />
         <Stat label="Last seen" value={g.lastAt ? fmtAgo(now - g.lastAt) : '–'} title={stamp(g.lastAt)} />
         <Stat label="First seen" value={g.firstAt ? fmtAgo(now - g.firstAt) : '–'} title={stamp(g.firstAt)} />
       </div>
@@ -539,7 +538,7 @@ function ProblemDetail({ g, view, now, onBack, onTab }: { g: ProblemGroup; view:
         </dl>
       )}
       <FixBox g={g} view={view} onTab={onTab} />
-      <div class="act-label">{g.examples.length < g.count ? `Most recent ${g.examples.length} of ${g.count}` : g.count === 1 ? 'Occurrence' : 'Occurrences'}</div>
+      <div class="act-label">{g.examples.length < g.count ? `Most recent ${fmtCount(g.examples.length)} of ${fmtCount(g.count)}` : g.count === 1 ? 'Occurrence' : 'Occurrences'}</div>
       <ul class="health-examples">
         {g.examples.map((ex) => (
           <Example key={ex.id} ex={ex} now={now} />
@@ -741,10 +740,10 @@ function HooksOverview({ view, now, onSelect }: { view: HealthView; now: number;
         </div>
       )}
       <div class="stats">
-        <Stat label="Configured" value={String(hv.hooks.length)} />
-        <Stat label="Runs recorded" value={String(runs)} />
-        <Stat label="Failures" value={String(failures)} />
-        <Stat label="Other hooks" value={String(hv.unmatched.length)} title="Hooks seen running in transcripts that no file read here configures (plugins, removed hooks)" />
+        <Stat label="Configured" value={fmtCount(hv.hooks.length)} />
+        <Stat label="Runs recorded" value={fmtCount(runs)} />
+        <Stat label="Failures" value={fmtCount(failures)} />
+        <Stat label="Other hooks" value={fmtCount(hv.unmatched.length)} title="Hooks seen running in transcripts that no file read here configures (plugins, removed hooks)" />
       </div>
       {hv.hooks.length > 0 && (
         <table class="token-table health-table">
@@ -779,8 +778,8 @@ function HooksOverview({ view, now, onSelect }: { view: HealthView; now: number;
                   </button>
                 </td>
                 <td class="ellipsis">{x.plugin ? `Plugin ${x.plugin}` : HOOK_SOURCE_LABEL[x.source]}</td>
-                <td class="num">{x.runs?.count ?? 0}</td>
-                <td class={`num ${x.runs?.failures ? 'tone-err' : ''}`}>{x.runs?.failures ?? 0}</td>
+                <td class="num">{fmtCount(x.runs?.count ?? 0)}</td>
+                <td class={`num ${x.runs?.failures ? 'tone-err' : ''}`}>{fmtCount(x.runs?.failures ?? 0)}</td>
                 <td class="num">{x.runs?.avgMs !== undefined ? fmtMs(x.runs.avgMs) : '–'}</td>
                 <td>
                   <When at={x.runs?.lastAt} now={now} />
@@ -947,8 +946,8 @@ function RunsBlock({ stats, now }: { stats?: HookRunStats; now: number }) {
   return (
     <>
       <div class="stats">
-        <Stat label="Runs" value={String(stats.count)} />
-        <Stat label="Failed" value={String(stats.failures)} />
+        <Stat label="Runs" value={fmtCount(stats.count)} />
+        <Stat label="Failed" value={fmtCount(stats.failures)} />
         <Stat label="Average" value={stats.avgMs !== undefined ? fmtMs(stats.avgMs) : '–'} />
         <Stat label="Slowest" value={stats.maxMs !== undefined ? fmtMs(stats.maxMs) : '–'} />
         <Stat label="Last run" value={stats.lastAt ? fmtAgo(now - stats.lastAt) : '–'} title={stamp(stats.lastAt)} />
@@ -999,11 +998,11 @@ function McpOverview({ view, now, onSelect }: { view: HealthView; now: number; o
         Environment values, header values and tokens are never shown. Read-only.
       </p>
       <div class="stats">
-        <Stat label="Servers" value={String(m.servers.length)} />
-        <Stat label="Connected" value={String(by('connected'))} />
-        <Stat label="Failed" value={String(by('failed'))} />
-        <Stat label="Needs sign-in" value={String(by('needs-auth'))} />
-        <Stat label="Tool calls" value={String(m.servers.reduce((n, s) => n + s.calls, 0))} sub={`${m.servers.reduce((n, s) => n + s.callErrors, 0)} errors`} />
+        <Stat label="Servers" value={fmtCount(m.servers.length)} />
+        <Stat label="Connected" value={fmtCount(by('connected'))} />
+        <Stat label="Failed" value={fmtCount(by('failed'))} />
+        <Stat label="Needs sign-in" value={fmtCount(by('needs-auth'))} />
+        <Stat label="Tool calls" value={fmtCount(m.servers.reduce((n, s) => n + s.calls, 0))} sub={plural(m.servers.reduce((n, s) => n + s.callErrors, 0), 'error')} />
       </div>
       {m.servers.length > 0 && (
         <table class="token-table health-table">
@@ -1036,10 +1035,10 @@ function McpOverview({ view, now, onSelect }: { view: HealthView; now: number; o
                   <Icon name={MCP_STATUS[s.status].icon} /> {MCP_STATUS[s.status].label}
                 </td>
                 <td>{typeText(s.type)}</td>
-                <td class="num">{s.tools ?? '–'}</td>
+                <td class="num">{s.tools !== undefined ? fmtCount(s.tools) : '–'}</td>
                 <td class="num">
-                  {s.calls}
-                  {s.callErrors ? <span class="tone-err"> ({s.callErrors} failed)</span> : ''}
+                  {fmtCount(s.calls)}
+                  {s.callErrors ? <span class="tone-err"> ({fmtCount(s.callErrors)} failed)</span> : ''}
                 </td>
                 <td>
                   <When at={s.lastConnectedAt} now={now} />
@@ -1095,8 +1094,8 @@ function McpDetail({ s, now, onBack }: { s: McpServerView; now: number; onBack: 
       )}
       <div class="stats">
         <Stat label="Last connected" value={s.lastConnectedAt ? fmtAgo(now - s.lastConnectedAt) : '–'} title={stamp(s.lastConnectedAt)} />
-        <Stat label="Tools" value={s.tools !== undefined ? String(s.tools) : '–'} title="Tools it offered in the most recent session that listed them" />
-        <Stat label="Calls" value={String(s.calls)} sub={s.callErrors ? `${s.callErrors} failed` : undefined} />
+        <Stat label="Tools" value={s.tools !== undefined ? fmtCount(s.tools) : '–'} title="Tools it offered in the most recent session that listed them" />
+        <Stat label="Calls" value={fmtCount(s.calls)} sub={s.callErrors ? `${fmtCount(s.callErrors)} failed` : undefined} />
       </div>
       <dl class="facts">
         {s.target && (

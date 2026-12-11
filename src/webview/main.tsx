@@ -67,8 +67,11 @@ function App() {
   const [reqLimit, setReqLimit] = useState<{ key: string; limit: number }>({ key: '', limit: 25 });
   const [runOutput, setRunOutput] = useState<RunOutput | null>(null);
   const [defs, setDefs] = useState<AgentDefinition[]>([]);
+  // Whether the host has answered: an empty list then means none, not still loading.
+  const [defsLoaded, setDefsLoaded] = useState(false);
   const [projectScope, setProjectScope] = useState(false);
   const [skills, setSkills] = useState<SkillDefinition[]>([]);
+  const [skillsLoaded, setSkillsLoaded] = useState(false);
   const [health, setHealth] = useState<HealthView | null>(null);
   const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
@@ -118,9 +121,11 @@ function App() {
         setReqs({ ref: m.ref, view: m.view });
       } else if (m.type === 'definitions') {
         setDefs(Array.isArray(m.defs) ? m.defs : []);
+        setDefsLoaded(true);
         setProjectScope(!!m.projectScope);
       } else if (m.type === 'skills') {
         setSkills(Array.isArray(m.skills) ? m.skills : []);
+        setSkillsLoaded(true);
         setProjectScope(!!m.projectScope);
       } else if (m.type === 'health') {
         setHealth(m.view ?? null);
@@ -278,7 +283,7 @@ function App() {
   let main;
   if (ui.section === 'skills') {
     const skill = findSkill(skillsU, ui.skill);
-    list = <SkillList skills={skillsU} ui={ui} onUi={setUi} onSelect={(r) => setUi({ skill: r })} />;
+    list = <SkillList skills={skillsU} loaded={skillsLoaded} ui={ui} onUi={setUi} onSelect={(r) => setUi({ skill: r })} />;
     main = skill ? (
       <SkillPanel
         skill={skill}
@@ -290,11 +295,11 @@ function App() {
         onBack={() => setUi({ skill: null })}
       />
     ) : (
-      <SkillsOverview skills={skillsU} projectScope={projectScope} onSelect={(r) => setUi({ skill: r })} />
+      <SkillsOverview skills={skillsU} loaded={skillsLoaded} projectScope={projectScope} onSelect={(r) => setUi({ skill: r })} />
     );
   } else if (ui.section === 'defs') {
     const def = findDef(defsU, ui.def);
-    list = <DefinitionList defs={defsU} ui={ui} onUi={setUi} onSelect={(r) => setUi({ def: r })} />;
+    list = <DefinitionList defs={defsU} loaded={defsLoaded} ui={ui} onUi={setUi} onSelect={(r) => setUi({ def: r })} />;
     main = def ? (
       <DefinitionPanel
         def={def}
@@ -306,7 +311,7 @@ function App() {
         onBack={() => setUi({ def: null })}
       />
     ) : (
-      <DefinitionsOverview defs={defsU} projectScope={projectScope} onSelect={(r) => setUi({ def: r })} />
+      <DefinitionsOverview defs={defsU} loaded={defsLoaded} projectScope={projectScope} onSelect={(r) => setUi({ def: r })} />
     );
   } else if (ui.section === 'tasks') {
     const task = ui.task ? tasks.find((t) => t.sessionId === ui.task!.sessionId && t.id === ui.task!.taskId) : undefined;

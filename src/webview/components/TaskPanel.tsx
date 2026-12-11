@@ -3,7 +3,7 @@ import type { AgentRef, BackgroundTaskView, ControlRequestState, SessionView, Ta
 import { stopTaskProblem } from '../../shared/remote';
 import { RequestBanner } from './RunPanel';
 import { findMatches, parseAnsi } from '../../shared/ansi';
-import { fmtAgo, fmtBytes, fmtClock, fmtDuration } from '../../shared/format';
+import { fmtAgo, fmtBytes, fmtClock, fmtCount, fmtDuration, plural } from '../../shared/format';
 import { useFollow } from '../hooks';
 import { post } from '../vscode';
 import { AnsiView } from './AnsiView';
@@ -100,7 +100,7 @@ export function TaskPanel(props: {
         <div class="stats">
           <Stat label="Elapsed" value={taskElapsed(t, now) || '–'} sub={t.endedAt ? 'final' : undefined} />
           <Stat label="Status" value={s.label} sub={t.exitCode !== undefined ? `exit ${t.exitCode}` : undefined} title={s.title} />
-          {t.kind === 'monitor' && <Stat label="Events" value={String(t.events)} />}
+          {t.kind === 'monitor' && <Stat label="Events" value={fmtCount(t.events)} />}
           <Stat label="Output" value={t.outputSize !== undefined ? fmtBytes(t.outputSize) : '–'} sub={out?.rate !== undefined && t.status === 'running' && lastWrite !== undefined && lastWrite < 15_000 ? fmtRate(out.rate) : undefined} title="Size of the output file, and how fast it grew over the last half minute" />
           <Stat label="Last write" value={lastWrite !== undefined ? fmtAgo(lastWrite) : '–'} sub={quiet ? 'quiet' : undefined} title="When the output file was last written" />
           {expiresIn !== undefined && <Stat label="Expires in" value={expiresIn > 0 ? fmtDuration(expiresIn) : 'now'} />}
@@ -210,7 +210,7 @@ function Details({ task: t, now, onAgent }: { task: BackgroundTaskView; now: num
           {t.startedAt ? `started ${fmtClock(t.startedAt)}` : 'start unknown'}
           {t.endedAt ? `, ended ${fmtClock(t.endedAt)}` : ''}
           {t.startedAt && end ? `, ${fmtDuration(Math.max(0, end - t.startedAt))}${t.endedAt ? '' : ' so far'}` : ''}
-          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))} ago` : ''}
+          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))}` : ''}
         </dd>
       </dl>
     </>
@@ -227,7 +227,7 @@ function MonitorEvents({ task: t, events }: { task: BackgroundTaskView; events: 
       <div class="output-head">
         <span class="act-label">Events</span>
         <span class="muted">
-          {t.events} notified{list.length < t.events ? `, last ${list.length} kept` : ''}
+          {fmtCount(t.events)} notified{list.length < t.events ? `, last ${fmtCount(list.length)} kept` : ''}
         </span>
       </div>
       {!events && t.events > 0 ? (
@@ -236,7 +236,7 @@ function MonitorEvents({ task: t, events }: { task: BackgroundTaskView; events: 
         <p class="muted">No event has been reported yet.</p>
       ) : (
         <ol class="events" ref={ref} tabIndex={0} aria-label="Monitor events" onScroll={onScroll} onWheel={onWheel}>
-          {dropped > 0 && <li class="events-note muted">… {dropped} older event{dropped === 1 ? '' : 's'} not kept (truncated)</li>}
+          {dropped > 0 && <li class="events-note muted">… {plural(dropped, 'older event', 'older events')} not kept (truncated)</li>}
           {list.map((e, i) => (
             <li key={`${e.at ?? ''}:${i}`} class={e.end ? 'ev-end' : ''}>
               <span class="muted num ev-time" title={e.at ? new Date(e.at).toISOString() : undefined}>
