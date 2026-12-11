@@ -210,7 +210,7 @@ function Details({ task: t, now, onAgent }: { task: BackgroundTaskView; now: num
           {t.startedAt ? `started ${fmtClock(t.startedAt)}` : 'start unknown'}
           {t.endedAt ? `, ended ${fmtClock(t.endedAt)}` : ''}
           {t.startedAt && end ? `, ${fmtDuration(Math.max(0, end - t.startedAt))}${t.endedAt ? '' : ' so far'}` : ''}
-          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))} ago` : ''}
+          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))}` : ''}
         </dd>
       </dl>
     </>

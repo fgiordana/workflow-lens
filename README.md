@@ -259,13 +259,30 @@ npm install
 npm run build          # dist/extension.js + dist/webview.js
 npm run watch
 npm test               # node:test: ANSI rendering, output paging, terminal following, Monitor events, API requests, parsers, script meta, progressive loading, status inference, background tasks, pricing, subagent definitions, skills, open sessions and waiting detection, the spend index and budgets, bridge validation, bridge installer, the shared layout, npm run wf, package.json and message consistency
-npm run preview:fixture -- <project-dir>  # that project's real runs → preview/fixture.json for preview/index.html
+npm run preview:fixture   # synthetic data for every section → preview/fixture.json, served on http://127.0.0.1:5177
 npm run wf -- --project <project-dir>   # terminal view of a project's runs, with the extension's statuses and costs (-w watch, -v actions, --all, --days <n>, --stall <min>, <filter>)
 npm run package        # → workflow-lens.vsix
 code --install-extension workflow-lens.vsix
 ```
 
-Visual checks: `preview/index.html` renders the real webview bundle with fixture data and VS Code theme variables. Serve the repo root over HTTP (for example `python3 -m http.server`) and open `/preview/index.html`; query parameters such as `?run=<name>&agent=<label>&itab=tokens&theme=light&cost=off` pick the view, and `&bridge=off|outdated|broken` the bridge badge. `?section=tasks` or `?section=agents` opens the Tasks or Agents section on the Sessions overview, and `?task=<id or description>` or `?sagent=<agent id or label>` selects a background task or an agent outside a workflow. `?section=defs` opens the Subagents table and `?def=<name>` selects a subagent; `?section=skills` opens the Skills table and `?skill=<name>` selects a skill.
+Visual checks: `npm run preview:fixture` builds the webview, writes `preview/fixture.json` (invented data: projects under `/Users/dev/...`, made-up ids, costs and tokens; nothing is read from your Claude folder) and serves `preview/index.html`, which renders the real webview bundle with VS Code theme variables and a stand-in host that answers the webview's requests the way the extension does, so every section and tab works. The server listens on 127.0.0.1 only (port 5177, or the next free one; `--port <n>` or `PORT` to change it), serves only `preview/` and `dist/`, and prints the URL of each section; stop it with Ctrl+C. `--no-serve` only writes the file. `--real <project-dir>` exports that project's real runs, tasks, agents, subagents and skills instead (they stay on this machine; the newer sections are then empty).
+
+Open `http://127.0.0.1:5177/preview/index.html` with:
+
+| Section | Query | Shows |
+|---|---|---|
+| Workflows | `?section=runs&run=<name or id>&agent=<label>&tab=timeline\|logs\|result&itab=activity\|prompt\|output\|files\|images\|tokens\|requests` | running, stalled, completed, failed and stopped runs; `&request=queued\|delivered\|done\|failed\|timeout\|fallback` the Stop banner |
+| Library, Compare | `?view=library&lib=<workflow name>`, `?compare=1&run=<name or id>` | saved and session scripts with args; two runs side by side |
+| Tasks | `?section=tasks&task=<id or description>` | running commands and Monitors with Stop, finished, failed and killed ones |
+| Agents | `?section=agents&sagent=<agent id or label>` | a running background agent with Stop, nested and finished agents |
+| Subagents, Skills | `?section=defs&def=<name>`, `?section=skills&skill=<name>` | project, user, plugin, built-in and listed ones, shadowed and invalid files |
+| Sessions | `?section=sessions&closed=1&pick=<title or id>` | waiting (permission, plan, question), busy, shell, idle and closed sessions with context meters |
+| Spend | `?section=spend&range=7\|30\|90&table=1` | 90 days of spend, budgets at 50, 85 and 105 %, an anomaly |
+| Health | `?section=health&sub=problems\|hooks\|mcp&pick=<id, title or name>&days=<n>&all=1` | problems of every kind with allow-rule and copy-only fixes, hooks with runs, MCP servers in each status |
+| Context | `?section=context&sub=memory\|settings&folder=<name>&pick=<file>&group=<settings group>` | startup, on-demand and unloaded files, a read-only memory folder, effective settings with overrides and hidden env values |
+| Code | `?section=code&sub=prs\|worktrees\|storage&pick=<session, branch or project>&all=1` | pull requests in each state with checks, commits, dirty, stale, locked and squash-merged-looking worktrees, storage and its cleanup list |
+
+Every page also takes `&theme=light`, `&empty=1` (the empty states), `&cost=off`, `&bridge=off|outdated|broken` and `&loading=1`. `npm test` renders every section of this preview into a small fake DOM (`test/preview-render.test.ts`) and fails on runtime errors or `NaN` / `undefined` on screen.
 
 Terminal view: `npm run wf` (or `node <workflow-lens>/scripts/wf.mjs` from a project folder) runs the extension's own data layer, so each run's status, launches, attempts and estimated cost are the ones the dashboard shows; completed, failed and stopped runs are settled by Claude Code's final state file. It lists the runs of the folder given with `--project` (default: the folder it is run from) that were active in the last 24 hours; `--all` or `--days <n>` include older ones, and a `<filter>` on the name or run id looks at any age. The Claude config folder is `$CLAUDE_CONFIG_DIR`, else `~/.claude`. With `--watch` it reads only what was appended since the last refresh and redraws when something changes.
 
