@@ -135,6 +135,8 @@ export interface TaskTarget {
   taskId: string;
   /** Shown by VS Code only (never sent). */
   label: string;
+  /** For an agent another agent of the session started: that agent's id (named in the prefilled chat only, once validated). */
+  startedBy?: string;
 }
 
 /** A saved workflow to run: its file, the workspace folder whose Claude sessions should run it, and its name. */
@@ -231,8 +233,10 @@ export function fallbackPrompt(run: RunView, action: RunAction, projectsDir: str
 export function taskFallbackPrompt(t: TaskTarget): string {
   const id = BG_TASK_RE.test(t.taskId) || BG_AGENT_RE.test(t.taskId) ? t.taskId : 'unknown';
   const session = SESSION_RE.test(t.sessionId) ? t.sessionId : 'unknown';
-  const what = BG_AGENT_RE.test(t.taskId) ? 'background agent' : 'background task';
-  return `${HEAD} stop the ${what} "${id}" with TaskStop (task_id "${id}"). Only the session that started it (${session}) can stop it.`;
+  const agent = BG_AGENT_RE.test(t.taskId);
+  const what = agent ? 'background agent' : 'background task';
+  const by = agent && t.startedBy && BG_AGENT_RE.test(t.startedBy) && t.startedBy !== t.taskId ? ` Another agent of this session ("${t.startedBy}") started it; this session can still stop it.` : '';
+  return `${HEAD} stop the ${what} "${id}" with TaskStop (task_id "${id}").${by} Only the session that started it (${session}) can stop it.`;
 }
 
 /** The prefilled-chat text for running a saved workflow (sanitized like the hook's instruction). */

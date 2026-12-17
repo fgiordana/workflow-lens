@@ -6,6 +6,7 @@ import { totalTokens } from '../shared/protocol';
 import type { WorkflowStore } from '../data/store';
 import { fmtBytes, fmtCostShort, fmtDuration, fmtTokens } from '../shared/format';
 import { AGENT_ICON, agentDuration, appendCostTable, escapeMd, icon } from './tree';
+import { stopAgentProblem } from '../shared/remote';
 
 export const TASK_ICON: Record<TaskStatus, [string, string?]> = {
   running: ['loading~spin', 'charts.blue'],
@@ -106,7 +107,8 @@ export class TasksTree implements vscode.TreeDataProvider<TaskNode> {
     if (t.lastEvent) md.appendMarkdown(`Last event: ${escapeMd(t.lastEvent.slice(0, 300))}\n\n`);
     md.appendMarkdown(`Task \`${t.id}\`${t.outputSize !== undefined ? ` · output ${fmtBytes(t.outputSize)}` : ''}${t.ownerLabel ? ` · launched by ${escapeMd(t.ownerLabel)}` : ''}`);
     item.tooltip = md;
-    item.contextValue = t.status === 'running' ? 'task:running' : 'task:done';
+    // task:<running|done>:<kind>; menus match it with regular expressions (Kill process… is only for shell commands).
+    item.contextValue = `task:${t.status === 'running' ? 'running' : 'done'}:${t.kind}`;
     item.command = { command: 'workflowLens.showTask', title: 'Show', arguments: [node] };
     return item;
   }
@@ -151,7 +153,8 @@ export class AgentsTree implements vscode.TreeDataProvider<AgentNode> {
     md.appendMarkdown(`${a.toolCalls} tool calls · ${fmtTokens(totalTokens(a.tokens))} tokens (${fmtTokens(a.tokens.output)} out)${a.model ? ` · ${escapeMd(a.model)}` : ''}`);
     if (showCost) appendCostTable(md, a.cost);
     item.tooltip = md;
-    item.contextValue = 'agent:standalone';
+    // agent:standalone[:running]; menus match it with regular expressions (Stop only for a background agent that can be stopped).
+    item.contextValue = stopAgentProblem(a) ? 'agent:standalone' : 'agent:standalone:running';
     item.command = { command: 'workflowLens.showAgent', title: 'Show', arguments: [node] };
     return item;
   }

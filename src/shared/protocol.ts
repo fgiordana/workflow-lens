@@ -757,6 +757,8 @@ export type WebviewToHost =
   /** Stop a running background command or Monitor, or a background agent (the host re-resolves it and confirms). */
   | { type: 'stopTask'; sessionId: string; taskId: string }
   | { type: 'stopAgent'; sessionId: string; agentId: string }
+  /** Kill the processes of a background shell command (the host resolves its output file, lists them and confirms). */
+  | { type: 'killTask'; sessionId: string; taskId: string }
   /** The Library is shown (the host scans and keeps it current) or hidden. */
   | { type: 'libraryVisible'; visible: boolean }
   /** A Library action on a script (by id; the host resolves it again in its own scan and confirms runs). */
