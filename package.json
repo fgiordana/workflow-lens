@@ -53,6 +53,11 @@
           "id": "workflowLens.skills",
           "name": "Skills",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "workflowLens.worktreeChanges",
+          "name": "Worktree Changes",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -76,6 +81,10 @@
       {
         "view": "workflowLens.skills",
         "contents": "Skills are folders with a SKILL.md that Claude loads when a task calls for them (or when you type /name).\n[New Skill](command:workflowLens.newSkill)\n[Open Dashboard](command:workflowLens.openDashboard)"
+      },
+      {
+        "view": "workflowLens.worktreeChanges",
+        "contents": "Shows a worktree's uncommitted files and what its branch changed since the default branch, for the worktrees of this window's git repositories.\nNo workspace folder is in a git repository yet.\n[Choose Worktree…](command:workflowLens.pickChangesWorktree)"
       }
     ],
     "commands": [
@@ -326,6 +335,82 @@
         "title": "Kill Process of Background Command…",
         "category": "Workflow Lens",
         "icon": "$(zap)"
+      },
+      {
+        "command": "workflowLens.showWorktreeChanges",
+        "title": "Show Worktree Changes…",
+        "category": "Workflow Lens",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "workflowLens.showWorktreeInExplorer",
+        "title": "Show Worktree in Explorer…",
+        "category": "Workflow Lens",
+        "icon": "$(files)"
+      },
+      {
+        "command": "workflowLens.hideWorktreeFromExplorer",
+        "title": "Hide Worktree from Explorer…",
+        "category": "Workflow Lens",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "workflowLens.pickChangesWorktree",
+        "title": "Choose Worktree…",
+        "category": "Workflow Lens",
+        "icon": "$(git-branch)"
+      },
+      {
+        "command": "workflowLens.refreshWorktreeChanges",
+        "title": "Refresh Worktree Changes",
+        "category": "Workflow Lens",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "workflowLens.changesViewAsTree",
+        "title": "View as Tree",
+        "category": "Workflow Lens",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "workflowLens.changesViewAsList",
+        "title": "View as List",
+        "category": "Workflow Lens",
+        "icon": "$(list-flat)"
+      },
+      {
+        "command": "workflowLens.openWorktreeChange",
+        "title": "Open Changes",
+        "category": "Workflow Lens",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "workflowLens.openWorktreeFile",
+        "title": "Open File",
+        "category": "Workflow Lens",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "workflowLens.revealWorktreeFile",
+        "title": "Reveal in Explorer View",
+        "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.copyWorktreeFilePath",
+        "title": "Copy Path",
+        "category": "Workflow Lens"
+      },
+      {
+        "command": "workflowLens.showChangesWorktreeInExplorer",
+        "title": "Show Worktree in Explorer",
+        "category": "Workflow Lens",
+        "icon": "$(files)"
+      },
+      {
+        "command": "workflowLens.hideChangesWorktreeFromExplorer",
+        "title": "Hide Worktree from Explorer",
+        "category": "Workflow Lens",
+        "icon": "$(eye-closed)"
       }
     ],
     "menus": {
@@ -399,6 +484,36 @@
           "command": "workflowLens.openDashboard",
           "when": "view == workflowLens.skills",
           "group": "navigation@3"
+        },
+        {
+          "command": "workflowLens.pickChangesWorktree",
+          "when": "view == workflowLens.worktreeChanges",
+          "group": "navigation@1"
+        },
+        {
+          "command": "workflowLens.changesViewAsList",
+          "when": "view == workflowLens.worktreeChanges && !workflowLens.worktreeChanges.flat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.changesViewAsTree",
+          "when": "view == workflowLens.worktreeChanges && workflowLens.worktreeChanges.flat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "workflowLens.refreshWorktreeChanges",
+          "when": "view == workflowLens.worktreeChanges",
+          "group": "navigation@3"
+        },
+        {
+          "command": "workflowLens.showChangesWorktreeInExplorer",
+          "when": "view == workflowLens.worktreeChanges && workflowLens.worktreeChanges.explorer == none",
+          "group": "navigation@4"
+        },
+        {
+          "command": "workflowLens.hideChangesWorktreeFromExplorer",
+          "when": "view == workflowLens.worktreeChanges && workflowLens.worktreeChanges.explorer == added",
+          "group": "navigation@4"
         }
       ],
       "view/item/context": [
@@ -601,6 +716,36 @@
           "command": "workflowLens.stopAgent",
           "when": "view == workflowLens.agents && viewItem =~ /^agent:standalone:running$/",
           "group": "2_manage@1"
+        },
+        {
+          "command": "workflowLens.openWorktreeFile",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/",
+          "group": "inline@1"
+        },
+        {
+          "command": "workflowLens.openWorktreeFile",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "workflowLens.openWorktreeChange",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "workflowLens.revealWorktreeFile",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/ && viewItem =~ /:exists:explorer$/",
+          "group": "2_reveal@1"
+        },
+        {
+          "command": "workflowLens.showChangesWorktreeInExplorer",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/ && viewItem =~ /:noexplorer$/",
+          "group": "2_reveal@1"
+        },
+        {
+          "command": "workflowLens.copyWorktreeFilePath",
+          "when": "view == workflowLens.worktreeChanges && viewItem =~ /^wtcFile:/",
+          "group": "3_copy@1"
         }
       ],
       "commandPalette": [
@@ -654,6 +799,46 @@
         },
         {
           "command": "workflowLens.diffRuns",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.pickChangesWorktree",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.refreshWorktreeChanges",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.changesViewAsTree",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.changesViewAsList",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openWorktreeChange",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openWorktreeFile",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.revealWorktreeFile",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.copyWorktreeFilePath",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.showChangesWorktreeInExplorer",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.hideChangesWorktreeFromExplorer",
           "when": "false"
         }
       ]
@@ -815,6 +1000,20 @@
           "minimum": 1,
           "maximum": 3650,
           "description": "In the Code section's Worktrees tab, a worktree with no commits and no changes for this many days is marked stale (worktrees whose folder is missing or whose branch is merged are marked stale too)."
+        },
+        "workflowLens.worktrees.autoShow": {
+          "type": "string",
+          "enum": [
+            "off",
+            "claude"
+          ],
+          "enumDescriptions": [
+            "Worktrees go to the Explorer only when you choose Show in Explorer.",
+            "When an open Claude Code session or a running workflow works in a worktree of this window's repositories, add it to the Explorer (a window with a single folder asks first). Removed again when the worktree is removed or pruned."
+          ],
+          "default": "off",
+          "scope": "application",
+          "markdownDescription": "Add the worktrees Claude works in to the Explorer automatically, as workspace folders named `wt: <name> · <branch>` (at most 4 at a time; a worktree you hid is not added again). They stay after the session ends (to review the changes) until the worktree is removed or pruned, or you hide them. User settings only: a workspace cannot turn it on."
         },
         "workflowLens.pullRequests.liveStatus": {
           "type": "boolean",

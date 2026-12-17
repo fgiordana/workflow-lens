@@ -7,6 +7,8 @@ import type { LiveSessionView } from '../../src/shared/sessions';
 import type { SpendRange, SpendView } from '../../src/shared/spend';
 import type { HealthView } from '../../src/shared/health';
 import type { LibraryView } from '../../src/shared/library';
+import type { WorktreesView } from '../../src/shared/code';
+import type { WorktreeLink } from '../../src/shared/worktreeLens';
 import { type TaskOutputFixture, buildCore } from './fixtureCore';
 import { type CodeFixture, type ContextFixture, buildCode, buildContext, buildHealth, buildLiveSessions, buildSpend } from './fixtureSections';
 import { clock } from './util';
@@ -39,12 +41,34 @@ export interface PreviewFixture {
   health: HealthView;
   context: ContextFixture;
   code: CodeFixture;
+  /** The worktrees the dashboard links to (Changes, Show / Hide in Explorer), as the host lists them in `state`. */
+  worktreeLinks: WorktreeLink[];
+}
+
+/** The dashboard's worktree links for the Worktrees tab's worktrees: the main checkouts are this window's folders, one Claude worktree was added to the Explorer. */
+export function worktreeLinksOf(v: WorktreesView): WorktreeLink[] {
+  return v.repos.flatMap((r) =>
+    r.worktrees
+      .filter((w) => !w.bare)
+      .map((w): WorktreeLink => ({
+        id: w.id,
+        repo: r.repo,
+        path: w.path,
+        name: w.path.split('/').pop() ?? w.path,
+        ...(w.branch ? { branch: w.branch } : w.head ? { head: w.head.slice(0, 12) } : {}),
+        main: w.main,
+        ...(w.runId ? { runId: w.runId } : {}),
+        ...(w.prunable ? { prunable: true } : {}),
+        ...(w.main ? { explorer: 'user' as const } : w.branch === 'fix/checkout-flake' ? { explorer: 'added' as const } : {}),
+      })),
+  );
 }
 
 /** The synthetic fixture, as of `now` (default: the current time rounded down to the minute). */
 export function buildFixture(now = Math.floor(Date.now() / 60_000) * 60_000): PreviewFixture {
   const t = clock(now);
   const core = buildCore(t);
+  const code = buildCode(t, core.runs, core.agents);
   return {
     version: FIXTURE_VERSION,
     generatedAt: now,
@@ -54,7 +78,8 @@ export function buildFixture(now = Math.floor(Date.now() / 60_000) * 60_000): Pr
     spend: buildSpend(t, core.runs),
     health: buildHealth(t),
     context: buildContext(t),
-    code: buildCode(t, core.runs, core.agents),
+    code,
+    worktreeLinks: worktreeLinksOf(code.worktrees),
   };
 }
 
@@ -126,5 +151,6 @@ export function emptyFixture(now = Date.now()): PreviewFixture {
       storage: { configDir: '/Users/dev/.claude', projectsDir: '/Users/dev/.claude/projects', projects: [], folders: [], totalBytes: 0, loading: false },
       cleanup: {},
     },
+    worktreeLinks: [],
   };
 }

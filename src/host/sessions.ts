@@ -71,6 +71,12 @@ export class SessionsHub implements vscode.Disposable {
   private notified = new Set<string>();
   private claudeCommand = false;
   private disposables: vscode.Disposable[] = [];
+  /** Holders that need the open sessions without a dashboard (the worktree explorer); see keepAlive. */
+  private keepAlives = 0;
+  private lastLiveKey = '';
+  private readonly liveEmitter = new vscode.EventEmitter<void>();
+  /** The open sessions changed (one of them started, ended, changed state or folder). */
+  readonly onDidChangeLive = this.liveEmitter.event;
   private prices?: PriceTable;
 
   constructor(
@@ -103,6 +109,7 @@ export class SessionsHub implements vscode.Disposable {
     this.stopSpend();
     if (this.kickTimer) clearTimeout(this.kickTimer);
     this.disposables.forEach((d) => d.dispose());
+    this.liveEmitter.dispose();
     this.sinks.clear();
   }
 
@@ -160,7 +167,7 @@ export class SessionsHub implements vscode.Disposable {
 
   /** Starts or stops the timers to match what is needed now. */
   private schedule() {
-    const needMonitor = this.alertsOn() || this.sinks.size > 0;
+    const needMonitor = this.alertsOn() || this.sinks.size > 0 || this.keepAlives > 0;
     if (needMonitor && !this.pollTimer) {
       this.pollTimer = setInterval(() => this.pollNow(), POLL_MS);
       this.watchSessionsDir();
@@ -298,6 +305,26 @@ export class SessionsHub implements vscode.Disposable {
     for (const s of this.sinks) s(m);
   }
 
+  /** The open sessions as last computed (current while the monitor runs: alerts on, a dashboard, or a keepAlive). */
+  liveViews(): LiveSessionView[] {
+    return (this.lastView ?? this.buildView()).live;
+  }
+
+  /** Keeps the open-sessions monitor running without a dashboard until the returned disposable is disposed. */
+  keepAlive(): vscode.Disposable {
+    this.keepAlives++;
+    this.schedule();
+    let done = false;
+    return {
+      dispose: () => {
+        if (done) return;
+        done = true;
+        this.keepAlives--;
+        this.schedule();
+      },
+    };
+  }
+
   /** Opens the Sessions section on a session. */
   reveal(sessionId: string) {
     this.pendingReveal = sessionId;
@@ -358,6 +385,11 @@ export class SessionsHub implements vscode.Disposable {
   private publish() {
     const view = this.buildView();
     this.lastView = view;
+    const liveKey = view.live.map((s) => `${s.sessionId}\0${s.state}\0${s.worktree?.path ?? s.cwd ?? ''}`).join('\n');
+    if (liveKey !== this.lastLiveKey) {
+      this.lastLiveKey = liveKey;
+      this.liveEmitter.fire();
+    }
     this.updateStatus(view);
     this.notifyWaiting(view);
     if (!this.sinks.size) return;

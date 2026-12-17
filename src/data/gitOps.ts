@@ -441,7 +441,7 @@ export async function gitSquashMerged(repo: string, head: string, base: string):
 }
 
 /** The full name of a local branch, else of a remote-tracking one (`origin/main`): a tag of the same name never stands in for it. */
-async function branchRef(repo: string, branch: string): Promise<string | undefined> {
+export async function branchRef(repo: string, branch: string): Promise<string | undefined> {
   for (const ref of [`refs/heads/${branch}`, `refs/remotes/${branch}`]) {
     if ((await git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).code === 0) return ref;
   }

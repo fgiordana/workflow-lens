@@ -141,6 +141,8 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
   const tasks = fx.tasks.map((t) => ({ ...t }));
   const agents = structuredClone(fx.agents);
   const requests: ControlRequestState[] = [];
+  // Show / Hide in Explorer flips these (the real host adds or removes a workspace folder).
+  const worktreeLinks = structuredClone(fx.worktreeLinks ?? []);
   let watching = false;
   let healthScope = { days: 7, allProjects: false };
   // What the Context and Code sections last asked for (their refresh keeps it, like the host's).
@@ -164,6 +166,7 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
     bridge: bridgeOf(q),
     showCost: q.get('cost') !== 'off',
     now: now(),
+    worktreeLinks: [...worktreeLinks],
   });
   const detailOf = (ref: AgentRef): AgentDetail | null => (ref.scope === 'run' ? (fx.details[ref.runId]?.[ref.agentKey] ?? null) : (fx.sessionDetails[`${ref.sessionId}/${ref.agentId}`] ?? null));
   const live = () => sessionsView(fx.liveSessions, watching, now(), q.get('loading') === '1');
@@ -307,6 +310,16 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
         } else if (m.action === 'cleanupList') {
           reply({ type: 'code', kind: 'cleanup', list: c.cleanup[`${m.slug}:${m.days}`] ?? { slug: m.slug, days: m.days, sessions: [], skipped: { live: 0, recent: 0 } } });
         }
+        break;
+      }
+      case 'worktreeLens': {
+        // Show / Hide in Explorer: the toggle's state follows (a folder of the user's own stays). Changes
+        // would focus the Worktree Changes view in VS Code: the page only logs it.
+        const w = worktreeLinks.find((x) => x.id === m.id);
+        if (!w || m.action === 'changes' || w.explorer === 'user') break;
+        if (m.action === 'show') w.explorer = 'added';
+        else delete w.explorer;
+        reply(stateMsg());
         break;
       }
       // Actions that would open an editor, a terminal, a confirmation or the clipboard in VS Code:

@@ -87,6 +87,8 @@ export function buildLiveSessions(t: Clock): { live: LiveSessionView[]; closed: 
       cost: { usd: 4.12, unpricedTokens: 0 },
     }),
     base(S.flaky, API, 'Fix the flaky checkout test', {
+      cwd: `${API.cwd}/.claude/worktrees/fix-checkout-flake`,
+      worktree: { path: `${API.cwd}/.claude/worktrees/fix-checkout-flake`, name: 'fix-checkout-flake', branch: 'fix/checkout-flake', id: codeId('wt:named') },
       state: 'busy',
       rawStatus: 'busy',
       stateSince: t.s(40),

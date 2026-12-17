@@ -27,6 +27,8 @@ import { findSkill, knownSkillNames, skillUsage, withSkillUsage } from '../share
 import { clampSidebarWidth, inspectorPhase } from './a11y';
 import { AgentList } from './components/AgentList';
 import type { WindowWorktreeView } from '../shared/windowWorktree';
+import type { WorktreeLink } from '../shared/worktreeLens';
+import { WorktreeLinks } from './components/WorktreeActions';
 import { CodeList, CodeMain, codeTotal, codeUiOf, receiveCode, useCodeStore } from './components/Code';
 import { Empty } from './components/common';
 import { ShowCost } from './components/Cost';
@@ -78,6 +80,7 @@ function App() {
   const [library, setLibrary] = useState<LibraryView | null>(null);
   const [showCost, setShowCost] = useState(true);
   const [windowWorktrees, setWindowWorktrees] = useState<WindowWorktreeView[]>([]);
+  const [worktreeLinks, setWorktreeLinks] = useState<WorktreeLink[]>([]);
   const [ui, setUiRaw] = useState<UiState>(loadUiState);
   const code = useCodeStore();
   const appRef = useRef<HTMLDivElement>(null);
@@ -115,6 +118,7 @@ function App() {
         setShowCost(m.showCost !== false);
         setSkew(m.now - Date.now());
         setWindowWorktrees(Array.isArray(m.windowWorktrees) ? m.windowWorktrees : []);
+        setWorktreeLinks(Array.isArray(m.worktreeLinks) ? m.worktreeLinks : []);
       } else if (m.type === 'agentDetail') {
         setDetail({ ref: m.ref, detail: m.detail });
       } else if (m.type === 'runOutput') {
@@ -515,18 +519,20 @@ function App() {
 
   return (
     <ShowCost.Provider value={showCost}>
-      <div
-        ref={appRef}
-        class={`app section-${ui.section} ${inspectingRun ? 'inspecting' : ''}`}
-        style={ui.sidebarWidth ? { '--sidebar-w': `${clampSidebarWidth(ui.sidebarWidth, window.innerWidth)}px` } : undefined}
-      >
-        <aside class="sidebar" aria-label="Workflow Lens">
-          <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} worktrees={windowWorktrees} />
-          {list}
-          <SidebarResizer appRef={appRef} width={ui.sidebarWidth} onWidth={(w) => setUi({ sidebarWidth: w })} />
-        </aside>
-        <main class="main">{main}</main>
-      </div>
+      <WorktreeLinks.Provider value={worktreeLinks}>
+        <div
+          ref={appRef}
+          class={`app section-${ui.section} ${inspectingRun ? 'inspecting' : ''}`}
+          style={ui.sidebarWidth ? { '--sidebar-w': `${clampSidebarWidth(ui.sidebarWidth, window.innerWidth)}px` } : undefined}
+        >
+          <aside class="sidebar" aria-label="Workflow Lens">
+            <SidebarHead section={ui.section} running={running} total={total} onSection={(s) => setUi({ section: s })} worktrees={windowWorktrees} />
+            {list}
+            <SidebarResizer appRef={appRef} width={ui.sidebarWidth} onWidth={(w) => setUi({ sidebarWidth: w })} />
+          </aside>
+          <main class="main">{main}</main>
+        </div>
+      </WorktreeLinks.Provider>
     </ShowCost.Provider>
   );
 }
