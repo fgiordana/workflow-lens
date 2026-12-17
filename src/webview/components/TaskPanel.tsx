@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { AgentRef, BackgroundTaskView, ControlRequestState, SessionView, TaskEvent } from '../../shared/protocol';
-import { stopTaskProblem } from '../../shared/remote';
+import { killTaskProblem, stopTaskProblem } from '../../shared/remote';
 import { RequestBanner } from './RunPanel';
 import { findMatches, parseAnsi } from '../../shared/ansi';
-import { fmtAgo, fmtBytes, fmtClock, fmtDuration } from '../../shared/format';
+import { fmtAgo, fmtBytes, fmtClock, fmtCount, fmtDuration, plural } from '../../shared/format';
 import { useFollow } from '../hooks';
 import { post } from '../vscode';
 import { AnsiView } from './AnsiView';
@@ -71,6 +71,7 @@ export function TaskPanel(props: {
   const lastWrite = mtime !== undefined && t.outputSize !== undefined ? Math.max(0, now - mtime) : undefined;
   const quiet = t.status === 'running' && lastWrite !== undefined && lastWrite > QUIET_MS;
   const stopProblem = stopTaskProblem(t);
+  const killProblem = killTaskProblem(t);
   const stopReqs = (props.requests ?? []).filter((q) => q.action === 'stop-task' && q.taskId === t.id && q.sessionId === t.sessionId && now - q.updatedAt < 120_000);
   return (
     <section class="run">
@@ -100,7 +101,7 @@ export function TaskPanel(props: {
         <div class="stats">
           <Stat label="Elapsed" value={taskElapsed(t, now) || '–'} sub={t.endedAt ? 'final' : undefined} />
           <Stat label="Status" value={s.label} sub={t.exitCode !== undefined ? `exit ${t.exitCode}` : undefined} title={s.title} />
-          {t.kind === 'monitor' && <Stat label="Events" value={String(t.events)} />}
+          {t.kind === 'monitor' && <Stat label="Events" value={fmtCount(t.events)} />}
           <Stat label="Output" value={t.outputSize !== undefined ? fmtBytes(t.outputSize) : '–'} sub={out?.rate !== undefined && t.status === 'running' && lastWrite !== undefined && lastWrite < 15_000 ? fmtRate(out.rate) : undefined} title="Size of the output file, and how fast it grew over the last half minute" />
           <Stat label="Last write" value={lastWrite !== undefined ? fmtAgo(lastWrite) : '–'} sub={quiet ? 'quiet' : undefined} title="When the output file was last written" />
           {expiresIn !== undefined && <Stat label="Expires in" value={expiresIn > 0 ? fmtDuration(expiresIn) : 'now'} />}
@@ -114,6 +115,20 @@ export function TaskPanel(props: {
               title={stopProblem ? `Cannot stop it from here: ${stopProblem}` : 'Ask the session that started it to stop it (TaskStop, through the hook bridge); confirms first'}
             >
               <Icon name="debug-stop" /> Stop
+            </button>
+          )}
+          {t.kind === 'bash' && (
+            <button
+              class="btn danger"
+              disabled={!!killProblem}
+              onClick={() => post({ type: 'killTask', ...ref })}
+              title={
+                killProblem
+                  ? `Cannot kill it from here: ${killProblem}`
+                  : 'End the processes that write this command’s output file (SIGTERM, then SIGKILL if you confirm), without Claude Code: works when its session is closed or the bridge is off. Lists them and confirms first'
+              }
+            >
+              <Icon name="zap" /> <span class="btn-label">Kill process…</span>
             </button>
           )}
           <button class="btn" disabled={t.outputSize === undefined} onClick={() => post({ type: 'openTaskOutput', ...ref })} title="Open the output file in an editor">
@@ -210,7 +225,7 @@ function Details({ task: t, now, onAgent }: { task: BackgroundTaskView; now: num
           {t.startedAt ? `started ${fmtClock(t.startedAt)}` : 'start unknown'}
           {t.endedAt ? `, ended ${fmtClock(t.endedAt)}` : ''}
           {t.startedAt && end ? `, ${fmtDuration(Math.max(0, end - t.startedAt))}${t.endedAt ? '' : ' so far'}` : ''}
-          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))} ago` : ''}
+          {t.lastActivity ? `, last activity ${fmtAgo(Math.max(0, now - t.lastActivity))}` : ''}
         </dd>
       </dl>
     </>
@@ -227,7 +242,7 @@ function MonitorEvents({ task: t, events }: { task: BackgroundTaskView; events: 
       <div class="output-head">
         <span class="act-label">Events</span>
         <span class="muted">
-          {t.events} notified{list.length < t.events ? `, last ${list.length} kept` : ''}
+          {fmtCount(t.events)} notified{list.length < t.events ? `, last ${fmtCount(list.length)} kept` : ''}
         </span>
       </div>
       {!events && t.events > 0 ? (
@@ -236,7 +251,7 @@ function MonitorEvents({ task: t, events }: { task: BackgroundTaskView; events: 
         <p class="muted">No event has been reported yet.</p>
       ) : (
         <ol class="events" ref={ref} tabIndex={0} aria-label="Monitor events" onScroll={onScroll} onWheel={onWheel}>
-          {dropped > 0 && <li class="events-note muted">… {dropped} older event{dropped === 1 ? '' : 's'} not kept (truncated)</li>}
+          {dropped > 0 && <li class="events-note muted">… {plural(dropped, 'older event', 'older events')} not kept (truncated)</li>}
           {list.map((e, i) => (
             <li key={`${e.at ?? ''}:${i}`} class={e.end ? 'ev-end' : ''}>
               <span class="muted num ev-time" title={e.at ? new Date(e.at).toISOString() : undefined}>

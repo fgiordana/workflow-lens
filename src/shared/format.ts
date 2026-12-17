@@ -64,3 +64,14 @@ export function fmtBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
   return `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
+
+/** A count with thousands separators, the same in every locale (stable in tests): 1,234,567. */
+export function fmtCount(n: number): string {
+  if (!Number.isFinite(n)) return '–';
+  const r = Math.round(n);
+  const digits = String(Math.abs(r)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return r < 0 ? `-${digits}` : digits;
+}
+
+/** A count and its noun: "1 file", "1,204 files" (`many` for irregular plurals). */
+export const plural = (n: number, noun: string, many = `${noun}s`) => `${fmtCount(n)} ${n === 1 ? noun : many}`;
