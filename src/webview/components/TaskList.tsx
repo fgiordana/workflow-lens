@@ -1,5 +1,5 @@
 import type { BackgroundTaskView, SessionView, TaskRef } from '../../shared/protocol';
-import { fmtDuration } from '../../shared/format';
+import { fmtDuration, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
@@ -92,7 +92,7 @@ function TaskCard({ task: t, now, selected, onClick }: { task: BackgroundTaskVie
         {t.exitCode !== undefined && <span>exit {t.exitCode}</span>}
         {t.events > 0 && (
           <span>
-            {t.events} event{t.events === 1 ? '' : 's'}
+            {plural(t.events, 'event')}
           </span>
         )}
         {t.ownerLabel && <span class="ellipsis">by {t.ownerLabel}</span>}

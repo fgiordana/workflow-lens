@@ -21,7 +21,7 @@ import type {
   SettingValue,
 } from '../../shared/context';
 import { SETTINGS_GROUPS, SETTINGS_GROUP_ICON, SETTINGS_GROUP_LABEL, SETTINGS_SCOPE_LABEL, fmtChars } from '../../shared/context';
-import { fmtAgo, fmtBytes, fmtTokens } from '../../shared/format';
+import { fmtAgo, fmtBytes, fmtCount, fmtTokens, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
 import { Markdown } from '../markdown';
@@ -222,7 +222,7 @@ function IndexFlag() {
       )}
       {m.unindexed.length > 0 && (
         <span class="chip tone-warn" title="Memory files that MEMORY.md does not point to.">
-          <Icon name="warning" /> {m.unindexed.length} unindexed
+          <Icon name="warning" /> {fmtCount(m.unindexed.length)} unindexed
         </span>
       )}
       {m.tooLong && (
@@ -355,7 +355,7 @@ function MemoryList({ ui, onUi, view }: { ui: UiState; onUi: OnUi; view?: Contex
               <div class="group-head" id={`ctx-group-${scope}`} role="presentation" title={SCOPE_HELP[scope]}>
                 <span class="ellipsis">{SCOPE_LABEL[scope]}</span>
                 <span class="grow" />
-                <span class="count-plain">{list.length}</span>
+                <span class="count-plain">{fmtCount(list.length)}</span>
               </div>
               {list.map((f) => (
                 <FileCard key={f.id} f={f} selected={f === active} onClick={() => setCtx(ui, onUi, { file: f.id })} />
@@ -428,11 +428,11 @@ function SettingsList({ ui, onUi, view }: { ui: UiState; onUi: OnUi; view?: Sett
             <div class="run-card-top">
               <Icon name="list-flat" class="muted" />
               <span class="run-card-name">All settings</span>
-              <span class="run-card-time">{entries.length}</span>
+              <span class="run-card-time">{fmtCount(entries.length)}</span>
             </div>
             <div class="run-card-meta">
-              <span>{view.sources.filter((s) => s.exists && s.active).length} files in effect</span>
-              {issues > 0 && <span class="tone-warn">{issues} issues</span>}
+              <span>{plural(view.sources.filter((s) => s.exists && s.active).length, 'file')} in effect</span>
+              {issues > 0 && <span class="tone-warn">{plural(issues, 'issue')}</span>}
             </div>
           </div>
           {groups.map(({ g, n }) => (
@@ -494,10 +494,10 @@ function MemoryOverview({ m, onSelect }: { m: ContextMemoryView; onSelect: (id: 
           new session; the others load when Claude works with matching files or recalls them.
         </p>
         <div class="stats">
-          <Stat label="At startup" value={String(startup.length)} sub="files" title="Files in the context of every new session" />
+          <Stat label="At startup" value={fmtCount(startup.length)} sub="files" title="Files in the context of every new session" />
           <Stat label="Startup context" value={tokensText(m.startupTokens)} sub={`${fmtChars(m.startupChars)} chars`} title={`${TOKENS_HELP} MEMORY.md counts up to its first 200 lines.`} />
-          <Stat label="On demand" value={String(demand.length)} sub="files" title={LOAD_HELP.demand} />
-          <Stat label="Memories" value={String(memories.length)} sub={m.memoryEnabled ? undefined : 'auto memory off'} title={SCOPE_HELP.memory} />
+          <Stat label="On demand" value={fmtCount(demand.length)} sub="files" title={LOAD_HELP.demand} />
+          <Stat label="Memories" value={fmtCount(memories.length)} sub={m.memoryEnabled ? undefined : 'auto memory off'} title={SCOPE_HELP.memory} />
         </div>
         <div class="actions">
           <button class="btn primary" onClick={() => post({ type: 'contextAction', folder: m.folder, action: 'newClaudeMd' })} disabled={!m.canCreate.project && !m.canCreate.local && !m.canCreate.user}>
@@ -618,8 +618,8 @@ function SessionBanner({ m }: { m: ContextMemoryView }) {
     <div class="banner">
       <Icon name="history" />
       <span>
-        The latest session here{s.at ? ` (${fmtAgo(Date.now() - s.at)})` : ''} loaded {s.files.length} instruction file{s.files.length === 1 ? '' : 's'}
-        {s.nested.length ? ` and ${s.nested.length} on demand` : ''}.
+        The latest session here{s.at ? ` (${fmtAgo(Date.now() - s.at)})` : ''} loaded {plural(s.files.length, 'instruction file')}
+        {s.nested.length ? ` and ${fmtCount(s.nested.length)} on demand` : ''}.
         {absent.length > 0 && <span class="muted"> Not in it: {absent.map(fileTitle).join(', ')}.</span>}
         {s.unknown.length > 0 && <span class="muted"> Also loaded, not found here: {s.unknown.map((u) => `${baseName(u.path)} (${u.type})`).join(', ')}.</span>}
       </span>
@@ -809,7 +809,7 @@ function IndexTable({ idx, byId, onSelect }: { idx: NonNullable<ContextMemoryVie
   return (
     <>
       <div class="act-label">
-        Index · {idx.entries.length} entr{idx.entries.length === 1 ? 'y' : 'ies'} · {idx.lines} lines{idx.tooLong ? ' (Claude Code loads the first 200)' : ''}
+        Index · {plural(idx.entries.length, 'entry', 'entries')} · {plural(idx.lines, 'line')}{idx.tooLong ? ' (Claude Code loads the first 200)' : ''}
       </div>
       {idx.entries.length > 0 && (
         <table class="token-table ctx-index">
@@ -896,10 +896,10 @@ function SettingsPanel({ view, group, search, env, onGroup }: { view: SettingsVi
           The settings Claude Code would use {view.folder ? `in ${baseName(view.folder)}` : 'with no folder open'}, merged from the files below. Read-only: click a key to open its file at that line.
         </p>
         <div class="stats">
-          <Stat label="Files in effect" value={String(inEffect.length)} sub={`of ${view.sources.length}`} />
-          <Stat label="Settings" value={String(view.entries.length)} />
-          <Stat label="Overridden" value={String(overridden)} title="Settings whose value replaces one from a lower scope" />
-          <Stat label="Issues" value={String(issues + view.sources.filter((s) => s.error).length)} title="Syntax errors, unknown keys and values that do not match the schema" />
+          <Stat label="Files in effect" value={fmtCount(inEffect.length)} sub={`of ${fmtCount(view.sources.length)}`} />
+          <Stat label="Settings" value={fmtCount(view.entries.length)} />
+          <Stat label="Overridden" value={fmtCount(overridden)} title="Settings whose value replaces one from a lower scope" />
+          <Stat label="Issues" value={fmtCount(issues + view.sources.filter((s) => s.error).length)} title="Syntax errors, unknown keys and values that do not match the schema" />
         </div>
         {view.schemaError && (
           <div class="banner tone-warn">
@@ -962,7 +962,7 @@ function SettingsPanel({ view, group, search, env, onGroup }: { view: SettingsVi
                   )}
                 </td>
                 <td class="num">{s.exists ? s.keys : '–'}</td>
-                <td class="num">{s.issues ? <span class="tone-warn">{s.issues}</span> : <span class="muted">–</span>}</td>
+                <td class="num">{s.issues ? <span class="tone-warn">{fmtCount(s.issues)}</span> : <span class="muted">–</span>}</td>
               </tr>
             ))}
           </tbody>
@@ -984,7 +984,7 @@ function SettingsPanel({ view, group, search, env, onGroup }: { view: SettingsVi
         {shown.map(({ g, list }) => (
           <section class="ctx-group" aria-labelledby={`ctx-sg-${g}`}>
             <h2 class="ctx-group-head" id={`ctx-sg-${g}`}>
-              <Icon name={SETTINGS_GROUP_ICON[g]} /> {SETTINGS_GROUP_LABEL[g]} <span class="count-plain muted">{list.length}</span>
+              <Icon name={SETTINGS_GROUP_ICON[g]} /> {SETTINGS_GROUP_LABEL[g]} <span class="count-plain muted">{fmtCount(list.length)}</span>
             </h2>
             {g === 'hooks' && <p class="muted ctx-note">Hooks are shown as counts per file; the hooks themselves are listed elsewhere.</p>}
             {g === 'env' && list.length > 0 && <p class="muted ctx-note">Values are hidden: reveal them one at a time. They are not saved or logged.</p>}
@@ -1084,7 +1084,7 @@ function EntryRow({ e, src, folder, env }: { e: SettingEntry; src: Map<string, S
           {e.hookCounts.map((h) => (
             <li>
               <span>
-                {h.count} hook command{h.count === 1 ? '' : 's'}
+                {plural(h.count, 'hook command')}
               </span>
               <SourceChip id={h.source} src={src} folder={folder} path={e.path} />
             </li>

@@ -403,6 +403,31 @@ test('contextWindowOf: [1m] means 1M; current models 1M; older ones 200K', () =>
   assert.equal(contextWindowOf(undefined, undefined), undefined);
 });
 
+test('contextWindowOf: bare aliases map through the same table; the concrete model wins', () => {
+  for (const alias of ['opus', 'sonnet', 'haiku', 'fable', 'opusplan', 'Opus']) {
+    assert.equal(contextWindowOf(undefined, alias), 1_000_000, alias);
+    assert.equal(contextWindowOf(undefined, `${alias}[1m]`), 1_000_000, `${alias}[1m]`);
+  }
+  // What Claude Code records: a concrete requestedModel and message.model.
+  assert.equal(contextWindowOf('claude-sonnet-5-5', 'claude-sonnet-5-5[1m]'), 1_000_000);
+  assert.equal(contextWindowOf('claude-haiku-5-5', 'claude-haiku-5-5'), 1_000_000);
+  // The answering model wins over the requested alias or id.
+  assert.equal(contextWindowOf('claude-haiku-4-5-20251001', 'haiku'), 200_000);
+  assert.equal(contextWindowOf('claude-opus-4-5', 'claude-opus-5-5'), 200_000);
+  assert.equal(contextWindowOf('claude-opus-5-5', 'default'), 1_000_000);
+  // An alias stands in when the model is missing or is a gateway's own name.
+  assert.equal(contextWindowOf('my-gateway-model', 'sonnet'), 1_000_000);
+  assert.equal(contextWindowOf('<synthetic>', 'opus'), 1_000_000);
+  // Provider ids, releases newer than the table, older and unknown models.
+  assert.equal(contextWindowOf('us.anthropic.claude-opus-5-5-v1:0'), 1_000_000);
+  assert.equal(contextWindowOf('claude-sonnet-4-6@20260101'), 1_000_000);
+  assert.equal(contextWindowOf('claude-opus-6'), 1_000_000);
+  assert.equal(contextWindowOf('claude-3-5-sonnet-20241022'), 200_000);
+  assert.equal(contextWindowOf('my-gateway-model'), 200_000);
+  assert.equal(contextWindowOf(undefined, 'default'), undefined);
+  assert.equal(contextWindowOf('', ''), undefined);
+});
+
 test('compareSessions: waiting first, then busy, then the rest; recent first', () => {
   const s = (id: string, state: LiveSessionView['state'], lastActivity: number): LiveSessionView => ({ sessionId: id, live: true, title: id, project: 'p', projectLabel: 'p', state, lastActivity });
   const sorted = [s('idle-new', 'idle', 9), s('busy', 'busy', 1), s('wait-old', 'waiting', 2), s('wait-new', 'waiting', 5), s('idle-old', 'idle', 3)].sort(compareSessions);

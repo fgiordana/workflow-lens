@@ -3,7 +3,7 @@ import type { ActivityItem, AgentDetail, AgentRef, ControlRequestState, Requests
 import { stopAgentProblem } from '../../shared/remote';
 import { RequestBanner } from './RunPanel';
 import { totalTokens } from '../../shared/protocol';
-import { fmtAgo, fmtClock, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtAgo, fmtClock, fmtCost, fmtCount, fmtDuration, fmtTokens, plural } from '../../shared/format';
 import { activitySignal, optionId, uniqueKeys } from '../a11y';
 import { onTablistKey, useFollow } from '../hooks';
 import { Markdown, ResultView } from '../markdown';
@@ -173,7 +173,7 @@ function PromptPart({ label, text, initiallyOpen }: { label: string; text: strin
         <button type="button" class="fold-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name={open ? 'chevron-down' : 'chevron-right'} />
           <span>{label}</span>
-          <span class="muted">{text.length.toLocaleString()} chars</span>
+          <span class="muted">{fmtCount(text.length)} chars</span>
         </button>
         <button type="button" class="icon-btn" title="Copy" aria-label={`Copy ${label}`} onClick={() => post({ type: 'copy', text })}>
           <Icon name="copy" />
@@ -212,7 +212,7 @@ function Activity({ detail: d, now, skills, onSkill }: { detail: AgentDetail; no
     <div class="activity-wrap">
       <div class="activity-tools">
         <span class="muted">
-          {d.activityTotal > d.activity.length ? `last ${d.activity.length} of ${d.activityTotal} events` : `${d.activityTotal} events`}
+          {d.activityTotal > d.activity.length ? `last ${fmtCount(d.activity.length)} of ${plural(d.activityTotal, 'event')}` : plural(d.activityTotal, 'event')}
         </span>
         <span class="grow" />
         <label class="toggle">
@@ -223,7 +223,12 @@ function Activity({ detail: d, now, skills, onSkill }: { detail: AgentDetail; no
         </label>
       </div>
       <div class="activity" ref={ref} onScroll={onScroll} onWheel={onWheel}>
-        {!rows.length && <Empty icon="loading~spin" title="Waiting for activity…" />}
+        {!rows.length &&
+          (d.status === 'running' || d.status === 'queued' ? (
+            <Empty icon="loading~spin" title="Waiting for activity…" />
+          ) : (
+            <Empty icon="history" title={d.activity.length ? 'Only thinking was recorded' : 'No activity was recorded'} />
+          ))}
         {rows.map(({ item, key }) => (
           <ActivityRow
             key={key}
@@ -325,8 +330,8 @@ function Files({ detail: d }: { detail: AgentDetail }) {
               </span>
             ))}
             <span class="muted num">
-              <span aria-hidden="true">×{f.count}</span>
-              <span class="sr-only">{`, ${f.count} ${f.count === 1 ? 'time' : 'times'}`}</span>
+              <span aria-hidden="true">×{fmtCount(f.count)}</span>
+              <span class="sr-only">{`, ${plural(f.count, 'time')}`}</span>
             </span>
           </button>
         </li>
@@ -375,7 +380,7 @@ function Tokens({ detail: d }: { detail: AgentDetail }) {
     <div class="tokens">
       <div class="token-total">
         <span class="stat-value">{fmtTokens(totalTokens(t))}</span>
-        <span class="muted">total tokens across {d.toolCalls} tool calls</span>
+        <span class="muted">total tokens across {plural(d.toolCalls, 'tool call')}</span>
         {showCost && (
           <>
             <span class="grow" />
@@ -397,7 +402,7 @@ function Tokens({ detail: d }: { detail: AgentDetail }) {
             <td>
               <span class={`swatch ${cls}`} /> {label}
             </td>
-            <td class="num">{v.toLocaleString()}</td>
+            <td class="num">{fmtCount(v)}</td>
             <td class="num muted">{((v / total) * 100).toFixed(1)}%</td>
             {showCost && <td class="num">{usd(cost)}</td>}
           </tr>
@@ -412,7 +417,7 @@ function Tokens({ detail: d }: { detail: AgentDetail }) {
         )}
         <tr>
           <td class="muted">of which thinking</td>
-          <td class="num">{t.thinking.toLocaleString()}</td>
+          <td class="num">{fmtCount(t.thinking)}</td>
           <td />
           {showCost && <td />}
         </tr>

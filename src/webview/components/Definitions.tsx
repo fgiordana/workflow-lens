@@ -1,6 +1,6 @@
 import type { AgentDefinition, AgentRef, DefRef, DefSource, StandaloneAgentView } from '../../shared/protocol';
 import { DEF_COLORS, DEF_SOURCES, DEF_SOURCE_LABEL, agentsOfType, defRef as refOf, sameDef } from '../../shared/definitions';
-import { fmtAgo, fmtCost, fmtDuration } from '../../shared/format';
+import { fmtAgo, fmtCost, fmtCount, fmtDuration, plural } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
@@ -66,7 +66,7 @@ function Flags({ def: d }: { def: AgentDefinition }) {
 
 // ---------------------------------------------------------------- sidebar list
 
-export function DefinitionList(props: { defs: AgentDefinition[]; ui: UiState; onUi: (p: Partial<UiState>) => void; onSelect: (r: DefRef) => void }) {
+export function DefinitionList(props: { defs: AgentDefinition[]; loaded: boolean; ui: UiState; onUi: (p: Partial<UiState>) => void; onSelect: (r: DefRef) => void }) {
   const { defs, ui } = props;
   const shown = filterDefs(defs, ui);
   // Keyboard order is the visual order (grouped by source).
@@ -101,7 +101,7 @@ export function DefinitionList(props: { defs: AgentDefinition[]; ui: UiState; on
               <div class="group-head" id={`def-group-${src}`} role="presentation" title={SOURCE_HELP[src]}>
                 <span class="ellipsis">{GROUP_LABEL[src]}</span>
                 <span class="grow" />
-                <span class="count-plain">{list.length}</span>
+                <span class="count-plain">{fmtCount(list.length)}</span>
               </div>
               {list.map((d) => (
                 <DefCard key={defKey(d)} def={d} selected={d === activeDef} onClick={() => props.onSelect(refOf(d))} />
@@ -111,7 +111,7 @@ export function DefinitionList(props: { defs: AgentDefinition[]; ui: UiState; on
         </div>
       ) : (
         <div class="run-list">
-          <div class="muted pad">{defs.length ? 'No subagents match.' : 'Loading…'}</div>
+          <div class="muted pad">{defs.length ? 'No subagents match.' : props.loaded ? 'No subagents found.' : 'Loading…'}</div>
         </div>
       )}
     </>
@@ -132,7 +132,7 @@ function DefCard({ def: d, selected, onClick }: { def: AgentDefinition; selected
       <div class="run-card-top">
         <ColorDot def={d} />
         <span class="run-card-name">{shortName(d)}</span>
-        {u && <span class="run-card-time" title={`Used ${u.count}× in recent sessions`}>{u.running ? `${u.running} running` : `${u.count}×`}</span>}
+        {u && <span class="run-card-time" title={`Used ${fmtCount(u.count)}× in recent sessions`}>{u.running ? `${fmtCount(u.running)} running` : `${fmtCount(u.count)}×`}</span>}
       </div>
       <div class="run-card-meta">
         {d.plugin && <span class="ellipsis">{d.plugin}</span>}
@@ -149,7 +149,7 @@ function DefCard({ def: d, selected, onClick }: { def: AgentDefinition; selected
 
 // ---------------------------------------------------------------- overview table
 
-export function DefinitionsOverview({ defs, projectScope, onSelect }: { defs: AgentDefinition[]; projectScope: boolean; onSelect: (r: DefRef) => void }) {
+export function DefinitionsOverview({ defs, loaded, projectScope, onSelect }: { defs: AgentDefinition[]; loaded: boolean; projectScope: boolean; onSelect: (r: DefRef) => void }) {
   const showCost = useShowCost();
   const count = (s: DefSource) => defs.filter((d) => d.source === s).length;
   const used = defs.filter((d) => d.usage);
@@ -165,12 +165,12 @@ export function DefinitionsOverview({ defs, projectScope, onSelect }: { defs: Ag
           {!projectScope && ' Open a folder to create project subagents.'}
         </p>
         <div class="stats">
-          {projectScope && <Stat label="Project" value={String(count('project'))} title={SOURCE_HELP.project} />}
-          <Stat label="User" value={String(count('user'))} title={SOURCE_HELP.user} />
-          <Stat label="Plugin" value={String(count('plugin'))} title={SOURCE_HELP.plugin} />
-          <Stat label="Built-in" value={String(count('builtin'))} title={SOURCE_HELP.builtin} />
-          {count('listed') > 0 && <Stat label="Listed only" value={String(count('listed'))} title={SOURCE_HELP.listed} />}
-          <Stat label="Used recently" value={String(used.length)} sub={`${used.reduce((n, d) => n + d.usage!.count, 0)} agents`} title="Agent types that ran in the tracked sessions" />
+          {projectScope && <Stat label="Project" value={fmtCount(count('project'))} title={SOURCE_HELP.project} />}
+          <Stat label="User" value={fmtCount(count('user'))} title={SOURCE_HELP.user} />
+          <Stat label="Plugin" value={fmtCount(count('plugin'))} title={SOURCE_HELP.plugin} />
+          <Stat label="Built-in" value={fmtCount(count('builtin'))} title={SOURCE_HELP.builtin} />
+          {count('listed') > 0 && <Stat label="Listed only" value={fmtCount(count('listed'))} title={SOURCE_HELP.listed} />}
+          <Stat label="Used recently" value={fmtCount(used.length)} sub={plural(used.reduce((n, d) => n + d.usage!.count, 0), 'agent')} title="Agent types that ran in the tracked sessions" />
           {showCost && <Stat label="Est. cost" value={fmtCost(total)} title={costTitle(total)} />}
         </div>
         <div class="actions">
@@ -183,8 +183,12 @@ export function DefinitionsOverview({ defs, projectScope, onSelect }: { defs: Ag
         </div>
       </header>
       <div class="tab-body">
-        {!defs.length ? (
+        {!defs.length && !loaded ? (
           <Empty icon="loading~spin" title="Loading subagents…" />
+        ) : !defs.length ? (
+          <Empty icon="hubot" title="No subagents found">
+            Create one with New subagent: it becomes a Markdown file in .claude/agents/ (project) or ~/.claude/agents/ (user).
+          </Empty>
         ) : (
           <table class="token-table defs-table">
             <thead>
@@ -343,7 +347,7 @@ export function DefinitionPanel(props: {
           </div>
         )}
         <div class="stats">
-          <Stat label="Used" value={u ? `${u.count}×` : '–'} sub={u?.running ? `${u.running} running` : undefined} title="Agents of this type in the tracked sessions" />
+          <Stat label="Used" value={u ? `${fmtCount(u.count)}×` : '–'} sub={u?.running ? `${fmtCount(u.running)} running` : undefined} title="Agents of this type in the tracked sessions" />
           <Stat label="Last used" value={u?.lastAt ? fmtAgo(now - u.lastAt) : '–'} />
           {showCost && <Stat label="Est. cost" value={u ? fmtCost(u.cost) : '–'} title={costTitle(u?.cost)} />}
           <Stat label="Model" value={d.model ?? (d.source === 'builtin' ? '–' : 'inherit')} />

@@ -7,7 +7,7 @@ import { AgentAccumulator } from '../src/data/agent';
 import { CostAccumulator, toUsageRecord, type UsageRecord } from '../src/data/cost';
 import { JsonlTail } from '../src/data/jsonl';
 import { WorkflowStore } from '../src/data/store';
-import { fmtCost, fmtCostShort } from '../src/shared/format';
+import { fmtCost, fmtCostShort, fmtCount, plural } from '../src/shared/format';
 import { DEFAULT_PRICES, buildPriceTable, messageCost, normalizeModelId, sumCosts, sumParts } from '../src/shared/pricing';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'wflens-cost-'));
@@ -270,4 +270,19 @@ test('fmtCost', () => {
   assert.equal(fmtCostShort({ usd: 0.42, unpricedTokens: 0 }), '~$0.42');
   assert.equal(fmtCostShort({ usd: 0.001, unpricedTokens: 0 }), '<$0.01');
   assert.equal(fmtCostShort({ usd: 0, unpricedTokens: 0 }), '');
+});
+
+test('fmtCount and plural: locale-independent separators, singular for exactly one', () => {
+  assert.equal(fmtCount(0), '0');
+  assert.equal(fmtCount(999), '999');
+  assert.equal(fmtCount(1000), '1,000');
+  assert.equal(fmtCount(1234567), '1,234,567');
+  assert.equal(fmtCount(-1240), '-1,240');
+  assert.equal(fmtCount(1239.6), '1,240');
+  assert.equal(fmtCount(NaN), '–');
+  assert.equal(plural(1, 'file'), '1 file');
+  assert.equal(plural(0, 'file'), '0 files');
+  assert.equal(plural(1612, 'file'), '1,612 files');
+  assert.equal(plural(1, 'entry', 'entries'), '1 entry');
+  assert.equal(plural(2, 'run or agent', 'runs or agents'), '2 runs or agents');
 });

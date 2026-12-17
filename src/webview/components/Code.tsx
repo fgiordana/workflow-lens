@@ -22,7 +22,7 @@ import type {
   WorktreesView,
 } from '../../shared/code';
 import { CLEANUP_DAYS, MAX_CLEANUP_BATCH, STALE_LABEL, checksText, filterCodeSessions, fmtSize, prStateLabel } from '../../shared/code';
-import { fmtAgo } from '../../shared/format';
+import { fmtAgo, fmtCount, plural } from '../../shared/format';
 import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
@@ -197,7 +197,7 @@ function ScanProgressLine({ view }: { view: CodePrsView }) {
   const p = view.progress;
   const pct = p && p.total ? Math.min(99, Math.floor((p.done / p.total) * 100)) : 0;
   return (
-    <div class="code-progress muted" role="status" title={p ? `${fmtSize(p.done)} of ${fmtSize(p.total)} in ${p.files} transcripts` : undefined}>
+    <div class="code-progress muted" role="status" title={p ? `${fmtSize(p.done)} of ${fmtSize(p.total)} in ${plural(p.files, 'transcript')}` : undefined}>
       <Icon name="loading~spin" /> Reading transcripts… {p ? `${pct}%` : ''}
     </div>
   );
@@ -215,17 +215,17 @@ function SessionCard({ x, selected, onClick, now }: { x: SessionCode; selected: 
       <div class="run-card-meta">
         {x.prs.length > 0 && (
           <span>
-            <Icon name="git-pull-request" /> {x.prs.length}
+            <Icon name="git-pull-request" /> {fmtCount(x.prs.length)}
           </span>
         )}
         {x.commits.length > 0 && (
           <span>
-            <Icon name="git-commit" /> {x.commits.length}
+            <Icon name="git-commit" /> {fmtCount(x.commits.length)}
           </span>
         )}
         {x.fileCount > 0 && (
           <span>
-            <Icon name="files" /> {x.fileCount}
+            <Icon name="files" /> {fmtCount(x.fileCount)}
           </span>
         )}
         <span class="ellipsis">{x.project.replace(/^-Users-[^-]+-/, '~-')}</span>
@@ -257,7 +257,7 @@ function WorktreeSidebar(props: { s: CodeState; c: CodeUi; ui: UiState; onUi: (p
                 <Icon name="repo" />
                 <span class="ellipsis">{baseName(r.repo)}</span>
                 <span class="grow" />
-                <span class="count-plain">{list.length}</span>
+                <span class="count-plain">{fmtCount(list.length)}</span>
               </div>
               {list.map((w) => (
                 <WorktreeCard key={w.id} w={w} selected={w.id === props.c.worktree} onClick={() => props.setCode({ worktree: w.id })} />
@@ -286,9 +286,9 @@ function WorktreeCard({ w, selected, onClick }: { w: WorktreeView; selected: boo
       </div>
       <div class="run-card-meta">
         <span class="ellipsis">{w.branch ?? (w.detached ? 'detached' : '')}</span>
-        {(w.dirty ?? 0) > 0 && <span class="tone-warn">{w.dirty} changed</span>}
-        {(w.ahead ?? 0) > 0 && <span>↑{w.ahead}</span>}
-        {(w.behind ?? 0) > 0 && <span>↓{w.behind}</span>}
+        {(w.dirty ?? 0) > 0 && <span class="tone-warn">{fmtCount(w.dirty ?? 0)} changed</span>}
+        {(w.ahead ?? 0) > 0 && <span>↑{fmtCount(w.ahead ?? 0)}</span>}
+        {(w.behind ?? 0) > 0 && <span>↓{fmtCount(w.behind ?? 0)}</span>}
       </div>
     </div>
   );
@@ -302,7 +302,7 @@ function StorageSidebar(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<C
     <>
       {v?.loading && (
         <div class="code-progress muted" role="status">
-          <Icon name="loading~spin" /> Measuring… {v.progress?.total ? `${v.progress.done}/${v.progress.total}` : ''}
+          <Icon name="loading~spin" /> Measuring… {v.progress?.total ? `${fmtCount(v.progress.done)}/${fmtCount(v.progress.total)}` : ''}
           <button class="link" onClick={() => post({ type: 'code', action: 'refresh', tab: 'storage' })} title="Stop and measure again">
             restart
           </button>
@@ -331,7 +331,7 @@ function StorageSidebar(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<C
                 <span class="run-card-time">{fmtSize(p.bytes)}</span>
               </div>
               <div class="run-card-meta">
-                <span>{p.sessions} sessions</span>
+                <span>{plural(p.sessions, 'session')}</span>
                 <SizeBar bytes={p.bytes} max={list[0].bytes} />
               </div>
             </div>
@@ -463,11 +463,11 @@ function PrsMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<CodeUi>)
           {session && <SessionLink sessionId={session.sessionId} links={props.links} />}
         </div>
         <div class="stats">
-          <Stat label="Pull requests" value={String(prs.length)} title="Once per URL" />
-          <Stat label="Open" value={String(open)} title="From gh, for the rows looked up so far" />
-          <Stat label="Merged" value={String(merged)} />
-          <Stat label="Commits" value={String(commits.length)} title="git commit calls whose output named the commit" />
-          {session ? <Stat label="Files changed" value={String(session.fileCount)} title="Written or edited by the session, its workflow agents and agents" /> : <Stat label="Sessions" value={String(view?.sessions.length ?? 0)} />}
+          <Stat label="Pull requests" value={fmtCount(prs.length)} title="Once per URL" />
+          <Stat label="Open" value={fmtCount(open)} title="From gh, for the rows looked up so far" />
+          <Stat label="Merged" value={fmtCount(merged)} />
+          <Stat label="Commits" value={fmtCount(commits.length)} title="git commit calls whose output named the commit" />
+          {session ? <Stat label="Files changed" value={fmtCount(session.fileCount)} title="Written or edited by the session, its workflow agents and agents" /> : <Stat label="Sessions" value={fmtCount(view?.sessions.length ?? 0)} />}
         </div>
         <div class="actions">
           <button class="btn ghost" onClick={() => post({ type: 'code', action: 'refresh', tab: 'prs' })} title="Look the statuses up again and look for new transcripts">
@@ -627,7 +627,7 @@ function PrTable(props: { prs: PrLink[]; statuses: Record<string, PrStatus>; now
                     </button>
                   </div>
                 ))}
-                {p.sessions.length > 2 && <div class="muted small">+{p.sessions.length - 2} sessions</div>}
+                {p.sessions.length > 2 && <div class="muted small">+{plural(p.sessions.length - 2, 'session')}</div>}
               </td>
               <td class="muted small">{p.lastAt ? fmtAgo(props.now - p.lastAt) : ''}</td>
             </tr>
@@ -733,7 +733,7 @@ function SessionLink({ sessionId, links }: { sessionId: string; links: Links }) 
           <Icon name="type-hierarchy" /> {r.name}
         </button>
       ))}
-      {s && s.agentCount > 0 && <span class="muted">{s.agentCount} agents</span>}
+      {s && s.agentCount > 0 && <span class="muted">{plural(s.agentCount, 'agent')}</span>}
     </>
   );
 }
@@ -755,7 +755,7 @@ function SessionFiles({ session, links }: { session: SessionCode; links: Links }
                 <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} />
                 <span class="ellipsis">{g.actor.kind === 'session' ? 'Main conversation' : g.actor.label || g.actor.agentId}</span>
                 <span class="muted">
-                  {g.files.length + (g.more ?? 0)} file{g.files.length + (g.more ?? 0) === 1 ? '' : 's'}
+                  {plural(g.files.length + (g.more ?? 0), 'file')}
                 </span>
               </button>
               {g.actor.kind !== 'session' && <ActorLink actor={g.actor} links={links} verb="" />}
@@ -804,13 +804,13 @@ function WorktreesMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Co
         </div>
         <p class="run-desc">
           The git worktrees of the workspace’s repositories. Claude Code creates its own under .claude/worktrees/ (workflow agents with isolation, EnterWorktree, claude --worktree). A worktree
-          is marked stale when its folder is missing, its branch is merged into the default branch, or nothing happened in it for {v?.staleDays ?? 14} days (workflowLens.worktrees.staleDays).
+          is marked stale when its folder is missing, its branch is merged into the default branch, or nothing happened in it for {plural(v?.staleDays ?? 14, 'day')} (workflowLens.worktrees.staleDays).
         </p>
         <div class="stats">
-          <Stat label="Worktrees" value={String(all.filter((x) => !x.main).length)} sub={`${v?.repos.length ?? 0} repos`} />
-          <Stat label="By Claude" value={String(claude)} title="Under .claude/worktrees/" />
-          <Stat label="Stale" value={String(stale)} />
-          <Stat label="Uncommitted" value={String(all.filter((x) => (x.dirty ?? 0) > 0).length)} title="Worktrees with uncommitted changes" />
+          <Stat label="Worktrees" value={fmtCount(all.filter((x) => !x.main).length)} sub={plural(v?.repos.length ?? 0, 'repo')} />
+          <Stat label="By Claude" value={fmtCount(claude)} title="Under .claude/worktrees/" />
+          <Stat label="Stale" value={fmtCount(stale)} />
+          <Stat label="Uncommitted" value={fmtCount(all.filter((x) => (x.dirty ?? 0) > 0).length)} title="Worktrees with uncommitted changes" />
         </div>
         <div class="actions">
           <button class="btn ghost" onClick={() => post({ type: 'code', action: 'refresh', tab: 'worktrees' })}>
@@ -875,9 +875,9 @@ function WorktreesMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Co
                           <WorktreeFlags w={x} />
                         </td>
                         <td class="ellipsis mono small">{x.branch ?? (x.detached ? <span class="muted">detached {x.head?.slice(0, 8)}</span> : '')}</td>
-                        <td class="num">{x.dirty === undefined ? <span class="muted">–</span> : x.dirty ? <span class="tone-warn">{x.dirty}</span> : '0'}</td>
+                        <td class="num">{x.dirty === undefined ? <span class="muted">–</span> : x.dirty ? <span class="tone-warn">{fmtCount(x.dirty)}</span> : '0'}</td>
                         <td class="num" title={x.compareWith ? `Compared with ${x.compareWith}` : undefined}>
-                          {x.ahead === undefined ? <span class="muted">–</span> : `${x.ahead} / ${x.behind}`}
+                          {x.ahead === undefined ? <span class="muted">–</span> : `${fmtCount(x.ahead)} / ${fmtCount(x.behind ?? 0)}`}
                         </td>
                         <td class="small ellipsis" title={x.lastCommitSubject}>
                           {x.lastCommitAt ? fmtAgo(props.now - x.lastCommitAt) : <span class="muted">–</span>}
@@ -938,7 +938,7 @@ function SizeCell({ w }: { w: WorktreeView }) {
       </button>
     );
   return (
-    <span title={`${w.size.files} files${w.size.partial ? ' (stopped before the end)' : ''}`}>
+    <span title={`${plural(w.size.files, 'file')}${w.size.partial ? ' (stopped before the end)' : ''}`}>
       {w.size.running && <Icon name="loading~spin" class="muted" />} {w.size.partial || w.size.running ? '≥ ' : ''}
       {fmtSize(w.size.bytes)}
     </span>
@@ -999,10 +999,10 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
         )}
         <div class="stats">
           <Stat label="Branch" value={w.branch ?? (w.detached ? 'detached' : '–')} />
-          <Stat label="Uncommitted" value={w.dirty === undefined ? '–' : String(w.dirty)} title="Files git status lists (untracked included)" />
-          <Stat label="Ahead / behind" value={w.ahead === undefined ? '–' : `${w.ahead} / ${w.behind}`} sub={w.compareWith} />
+          <Stat label="Uncommitted" value={w.dirty === undefined ? '–' : fmtCount(w.dirty)} title="Files git status lists (untracked included)" />
+          <Stat label="Ahead / behind" value={w.ahead === undefined ? '–' : `${fmtCount(w.ahead)} / ${fmtCount(w.behind ?? 0)}`} sub={w.compareWith} />
           <Stat label="Last commit" value={w.lastCommitAt ? fmtAgo(now - w.lastCommitAt) : '–'} title={w.lastCommitSubject} />
-          <Stat label="Size" value={w.size ? `${w.size.partial || w.size.running ? '≥ ' : ''}${fmtSize(w.size.bytes)}` : '–'} sub={w.size ? `${w.size.files} files` : undefined} />
+          <Stat label="Size" value={w.size ? `${w.size.partial || w.size.running ? '≥ ' : ''}${fmtSize(w.size.bytes)}` : '–'} sub={w.size ? plural(w.size.files, 'file') : undefined} />
         </div>
         <div class="actions">
           {!w.prunable && (
@@ -1056,7 +1056,7 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
           )}
           {w.origin === 'named' && w.sessionId && <CreatedBy w={w} links={links} />}
         </p>
-        {w.sessionCount ? <p class="muted">{w.sessionCount} Claude Code session{w.sessionCount === 1 ? '' : 's'} ran inside it.</p> : null}
+        {w.sessionCount ? <p class="muted">{plural(w.sessionCount, 'Claude Code session')} ran inside it.</p> : null}
         {w.lastCommitSubject && (
           <>
             <div class="act-label">Last commit</div>
@@ -1098,8 +1098,8 @@ function StorageMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Code
         </p>
         <div class="stats">
           <Stat label="Total" value={fmtSize(v?.totalBytes)} sub={v?.loading ? 'measuring' : undefined} title={v?.configDir} />
-          <Stat label="Projects" value={fmtSize(projectsBytes)} sub={`${v?.projects.length ?? 0} projects`} />
-          <Stat label="Sessions" value={String((v?.projects ?? []).reduce((n, x) => n + x.sessions, 0))} />
+          <Stat label="Projects" value={fmtSize(projectsBytes)} sub={plural(v?.projects.length ?? 0, 'project')} />
+          <Stat label="Sessions" value={fmtCount((v?.projects ?? []).reduce((n, x) => n + x.sessions, 0))} />
           {v?.taskOutputs && <Stat label="Task output" value={fmtSize(v.taskOutputs.bytes)} title={v.taskOutputs.path} />}
         </div>
         <div class="actions">
@@ -1121,7 +1121,7 @@ function StorageMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Code
       <div class="tab-body def-body">
         {!v || (v.loading && !v.projects.length) ? (
           <Empty icon="loading~spin" title="Measuring…">
-            {v?.progress?.total ? `${v.progress.done} of ${v.progress.total} folders` : ''}
+            {v?.progress?.total ? `${fmtCount(v.progress.done)} of ${plural(v.progress.total, 'folder')}` : ''}
           </Empty>
         ) : (
           <>
@@ -1178,7 +1178,7 @@ function StorageMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Code
                       {f.partial ? '≥ ' : ''}
                       {fmtSize(f.bytes)}
                     </td>
-                    <td class="num muted">{f.files}</td>
+                    <td class="num muted">{fmtCount(f.files)}</td>
                     <td class="muted ellipsis">{f.about ?? ''}</td>
                   </tr>
                 ))}
@@ -1250,7 +1250,7 @@ function ProjectPanel({ p, v, list, now, onBack }: { p: StorageProject; v: Stora
         </div>
         <div class="stats">
           <Stat label="Size" value={fmtSize(p.bytes)} />
-          <Stat label="Sessions" value={String(p.sessions)} />
+          <Stat label="Sessions" value={fmtCount(p.sessions)} />
           <Stat label="Other files" value={fmtSize(p.otherBytes)} title="memory/ and other files that are not session transcripts" />
         </div>
       </header>
@@ -1269,14 +1269,14 @@ function ProjectPanel({ p, v, list, now, onBack }: { p: StorageProject; v: Stora
           </label>
           {mine && (
             <span class="muted small">
-              {mine.sessions.length + (mine.more ?? 0)} found
-              {mine.skipped.live ? ` · ${mine.skipped.live} live left out` : ''}
+              {fmtCount(mine.sessions.length + (mine.more ?? 0))} found
+              {mine.skipped.live ? ` · ${fmtCount(mine.skipped.live)} live left out` : ''}
             </span>
           )}
         </div>
         {mine?.more ? (
           <p class="muted small">
-            The oldest {mine.sessions.length} are listed ({MAX_CLEANUP_BATCH} at a time); {mine.more} more are listed once these are cleaned up.
+            The oldest {fmtCount(mine.sessions.length)} are listed ({MAX_CLEANUP_BATCH} at a time); {fmtCount(mine.more)} more are listed once these are cleaned up.
           </p>
         ) : null}
         {!mine ? (
@@ -1330,7 +1330,7 @@ function ProjectPanel({ p, v, list, now, onBack }: { p: StorageProject; v: Stora
                 onClick={() => post({ type: 'code', action: 'cleanup', slug: p.slug, days, sessions: selected.map((s) => s.sessionId), archive })}
                 title="Moves the selected transcripts and their session folders to the trash, after confirmation"
               >
-                <Icon name="trash" /> {archive ? 'Archive and move' : 'Move'} {selected.length} session{selected.length === 1 ? '' : 's'} ({fmtSize(total)}) to the trash…
+                <Icon name="trash" /> {archive ? 'Archive and move' : 'Move'} {plural(selected.length, 'session')} ({fmtSize(total)}) to the trash…
               </button>
             </div>
           </>

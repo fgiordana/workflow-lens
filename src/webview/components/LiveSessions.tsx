@@ -1,7 +1,7 @@
 import type { AgentRef, BackgroundTaskView, RunView, StandaloneAgentView, TaskRef } from '../../shared/protocol';
 import type { LiveSessionView, SessionState, SessionsView } from '../../shared/sessions';
 import { STATE_LABEL, resumeCommand, waitText } from '../../shared/sessions';
-import { fmtAgo, fmtCost, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtAgo, fmtCost, fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
@@ -93,7 +93,7 @@ export function LiveSessionList(props: { view: SessionsView | null; ui: UiState;
                 <div class="group-head" id={`lsess-group-${g.id}`} role="presentation">
                   <span class="ellipsis">{g.label}</span>
                   <span class="grow" />
-                  <span class="count-plain">{g.list.length}</span>
+                  <span class="count-plain">{fmtCount(g.list.length)}</span>
                 </div>
                 {g.list.map((s) => (
                   <LiveCard key={s.sessionId} s={s} prefix="lsess" now={now} selected={s.sessionId === ui.liveSession} onClick={() => props.onSelect(s.sessionId)} />
@@ -108,7 +108,7 @@ export function LiveSessionList(props: { view: SessionsView | null; ui: UiState;
           <Icon name={ui.closedOpen ? 'chevron-down' : 'chevron-right'} />
           <span class="ellipsis">Recently closed</span>
           <span class="grow" />
-          {closed && <span class="count-plain">{closed.length}</span>}
+          {closed && <span class="count-plain">{fmtCount(closed.length)}</span>}
         </button>
         {ui.closedOpen && (
           <div id="csess-list">
@@ -192,11 +192,11 @@ export function LiveSessionsOverview(props: {
           </div>
         )}
         <div class="stats">
-          <Stat label="Open" value={String(view.live.length)} />
-          <Stat label="Waiting for you" value={String(count(['waiting']))} title="Blocked on a permission prompt, a question or a plan approval" />
-          <Stat label="Busy" value={String(count(['busy', 'shell']))} />
-          <Stat label="Idle" value={String(count(['idle', 'unknown']))} />
-          {view.closed && <Stat label="Closed (7 days)" value={String(view.closed.length)} />}
+          <Stat label="Open" value={fmtCount(view.live.length)} />
+          <Stat label="Waiting for you" value={fmtCount(count(['waiting']))} title="Blocked on a permission prompt, a question or a plan approval" />
+          <Stat label="Busy" value={fmtCount(count(['busy', 'shell']))} />
+          <Stat label="Idle" value={fmtCount(count(['idle', 'unknown']))} />
+          {view.closed && <Stat label="Closed (7 days)" value={fmtCount(view.closed.length)} />}
           {showCost && <Stat label="Open sessions’ cost" value={view.costLoading && !openCost ? '…' : fmtCost({ usd: openCost, unpricedTokens: 0 })} sub={view.costLoading ? 'reading' : undefined} title={COST_HELP} />}
         </div>
       </header>
@@ -209,7 +209,7 @@ export function LiveSessionsOverview(props: {
           </Empty>
         )}
         <button class="act-label closed-toggle" aria-expanded={!!props.ui.closedOpen} onClick={() => props.onUi({ closedOpen: !props.ui.closedOpen })}>
-          <Icon name={props.ui.closedOpen ? 'chevron-down' : 'chevron-right'} /> Recently closed{view.closed ? ` (${view.closed.length})` : ''}
+          <Icon name={props.ui.closedOpen ? 'chevron-down' : 'chevron-right'} /> Recently closed{view.closed ? ` (${fmtCount(view.closed.length)})` : ''}
         </button>
         {props.ui.closedOpen &&
           (!view.closed ? (

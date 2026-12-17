@@ -3,7 +3,7 @@ import type { AgentStatus, AgentSummary, CostEstimate, RunStatus, RunView } from
 import { NESTED_KEY_PREFIX, totalTokens } from '../shared/protocol';
 import type { WorkflowStore } from '../data/store';
 import { sumCosts } from '../shared/pricing';
-import { fmtCost, fmtCostShort, fmtDuration, fmtTokens } from '../shared/format';
+import { fmtCost, fmtCostShort, fmtDuration, fmtTokens, plural } from '../shared/format';
 
 const RUN_ICON: Record<RunStatus, [string, string?]> = {
   running: ['sync~spin', 'charts.blue'],
@@ -103,7 +103,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
     item.id = `agent:${node.run.runId}:${agentNodeKey(node)}`;
     item.iconPath = icon(AGENT_ICON[a.status]);
     const dur = agentDuration(a, now);
-    item.description = [a.status === 'cached' ? 'cached' : a.status, dur, a.toolCalls ? `${a.toolCalls} tools` : '', kids ? `${kids} sub-agent${kids > 1 ? 's' : ''}` : '', showCost ? fmtCostShort(a.cost) : '']
+    item.description = [a.status === 'cached' ? 'cached' : a.status, dur, a.toolCalls ? plural(a.toolCalls, 'tool') : '', kids ? `${kids} sub-agent${kids > 1 ? 's' : ''}` : '', showCost ? fmtCostShort(a.cost) : '']
       .filter(Boolean)
       .join(' · ');
     const md = new vscode.MarkdownString(

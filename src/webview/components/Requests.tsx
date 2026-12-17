@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { RequestBlock, RequestMessage, RequestRow, RequestShape, RequestsView } from '../../shared/protocol';
-import { fmtBytes, fmtClock, fmtDuration, fmtTokens, fmtUsd } from '../../shared/format';
+import { fmtBytes, fmtClock, fmtCount, fmtDuration, fmtTokens, fmtUsd, plural } from '../../shared/format';
 import { Markdown } from '../markdown';
 import { Empty, Icon, Stat } from './common';
 import { useShowCost } from './Cost';
@@ -61,7 +61,7 @@ export function Requests(props: { view: RequestsView | null | undefined; onMore:
       )}
       <div class="output-foot">
         <span class="muted">
-          Showing {listed} of {view.total} call{view.total === 1 ? '' : 's'}
+          Showing {fmtCount(listed)} of {plural(view.total, 'call')}
           {view.loading ? ' (still reading…)' : ''}
         </span>
         {canMore && (
@@ -71,12 +71,12 @@ export function Requests(props: { view: RequestsView | null | undefined; onMore:
         )}
         {view.olderUnlisted > 0 && (
           <span class="muted" role="note">
-            The list keeps the newest {view.maxRows} calls: {view.olderUnlisted} older {view.olderUnlisted === 1 ? 'call is' : 'calls are'} counted in the summary only.
+            The list keeps the newest {fmtCount(view.maxRows)} calls: {fmtCount(view.olderUnlisted)} older {view.olderUnlisted === 1 ? 'call is' : 'calls are'} counted in the summary only.
           </span>
         )}
         {!canMore && listed >= view.maxRows && view.olderUnlisted === 0 && (
           <span class="muted" role="note">
-            At most {view.maxRows} calls are listed.
+            At most {fmtCount(view.maxRows)} calls are listed.
           </span>
         )}
       </div>
@@ -102,8 +102,8 @@ function Summary({ view }: { view: RequestsView }) {
   return (
     <div class="req-summary" aria-label="Summary of the API calls">
       <div class="stats">
-        <Stat label="Calls" value={String(s.calls)} sub={s.noResponse ? `${s.noResponse} without response` : undefined} />
-        <Stat label="Tokens" value={fmtTokens(total)} title={`input ${t.input.toLocaleString()}, cache read ${t.cacheRead.toLocaleString()}, cache write ${t.cacheWrite.toLocaleString()}, output ${t.output.toLocaleString()}`} sub={`${fmtTokens(t.output)} out`} />
+        <Stat label="Calls" value={fmtCount(s.calls)} sub={s.noResponse ? `${fmtCount(s.noResponse)} without response` : undefined} />
+        <Stat label="Tokens" value={fmtTokens(total)} title={`input ${fmtCount(t.input)}, cache read ${fmtCount(t.cacheRead)}, cache write ${fmtCount(t.cacheWrite)}, output ${fmtCount(t.output)}`} sub={`${fmtTokens(t.output)} out`} />
         {show && <Stat label="Est. cost" value={s.usd > 0 ? `${fmtUsd(s.usd)}${s.unpricedTokens > 0 ? '+' : ''}` : '–'} title="Estimate at Anthropic API list prices (not your plan or invoice)" />}
         <Stat label="Cache hits" value={s.cacheHitRate === undefined ? '–' : `${Math.round(s.cacheHitRate * 100)}%`} title="Tokens read from the prompt cache out of all prompt tokens (input + cache read + cache write)" />
       </div>
@@ -111,8 +111,8 @@ function Summary({ view }: { view: RequestsView }) {
         <div class="req-models">
           <span class="muted">Models</span>
           {s.models.map((m) => (
-            <span key={m.model} class="chip mono" title={`${m.calls} call${m.calls === 1 ? '' : 's'}`}>
-              {m.model} ×{m.calls}
+            <span key={m.model} class="chip mono" title={plural(m.calls, 'call')}>
+              {m.model} ×{fmtCount(m.calls)}
             </span>
           ))}
         </div>
@@ -185,7 +185,7 @@ function Detail({ row: r, shape }: { row: RequestRow; shape?: RequestShape }) {
         <dt>Model</dt>
         <dd class="mono">{st.model ?? 'not recorded'}</dd>
         <dt>Max tokens</dt>
-        <dd>{st.maxTokens?.toLocaleString() ?? 'not recorded'}</dd>
+        <dd>{st.maxTokens !== undefined ? fmtCount(st.maxTokens) : 'not recorded'}</dd>
         <dt>Thinking</dt>
         <dd>{st.thinking ?? 'not recorded'}</dd>
         <dt>Effort</dt>
@@ -200,7 +200,7 @@ function Detail({ row: r, shape }: { row: RequestRow; shape?: RequestShape }) {
         <dd>{st.cacheBreakpoints.length ? st.cacheBreakpoints.map((c, i) => <div key={i} class="mono">{c}</div>) : 'none recorded'}</dd>
         <dt>Messages</dt>
         <dd>
-          {st.messages} in the request: {st.keep ?? '?'} kept from the previous request, {st.added} added
+          {fmtCount(st.messages)} in the request: {st.keep !== undefined ? fmtCount(st.keep) : '?'} kept from the previous request, {fmtCount(st.added)} added
           {st.rewritten ? ' (fewer than the previous request had: the history was rewritten)' : ''}
         </dd>
         {st.threadType && (
@@ -221,7 +221,7 @@ function Detail({ row: r, shape }: { row: RequestRow; shape?: RequestShape }) {
       {r.added.map((m, i) => (
         <Message key={i} m={m} />
       ))}
-      {!!r.moreAdded && <p class="muted">… {r.moreAdded} more message{r.moreAdded === 1 ? '' : 's'} not shown</p>}
+      {!!r.moreAdded && <p class="muted">… {plural(r.moreAdded, 'more message', 'more messages')} not shown</p>}
       <div class="act-label">Response</div>
       {resp ? (
         <div class="req-msg">
@@ -254,7 +254,7 @@ function Shape({ shape, hash }: { shape?: RequestShape; hash?: string }) {
           <Icon name={open ? 'chevron-down' : 'chevron-right'} />
           <span>System prompt and tools</span>
           <span class="muted">
-            {shape.system.length} block{shape.system.length === 1 ? '' : 's'}, {sysChars.toLocaleString()} chars · {shape.tools.length}
+            {plural(shape.system.length, 'block')}, {fmtCount(sysChars)} chars · {fmtCount(shape.tools.length)}
             {shape.moreTools ? '+' : ''} tool{shape.tools.length === 1 ? '' : 's'}
           </span>
         </button>
@@ -271,7 +271,7 @@ function Shape({ shape, hash }: { shape?: RequestShape; hash?: string }) {
           <div class="act-label">Tools</div>
           <div>
             {shape.tools.map((t, i) => (
-              <span key={i} class="chip mono" title={`${t.chars.toLocaleString()} characters of definition`}>
+              <span key={i} class="chip mono" title={`${fmtCount(t.chars)} characters of definition`}>
                 {t.name}
               </span>
             ))}
@@ -301,7 +301,7 @@ function Blocks({ blocks, more }: { blocks: RequestBlock[]; more?: number }) {
       {blocks.map((b, i) => (
         <BlockView key={i} b={b} />
       ))}
-      {!!more && <p class="muted">… {more} more block{more === 1 ? '' : 's'} not shown (truncated)</p>}
+      {!!more && <p class="muted">… {plural(more, 'more block', 'more blocks')} not shown (truncated)</p>}
     </>
   );
 }

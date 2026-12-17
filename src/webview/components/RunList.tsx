@@ -1,5 +1,5 @@
 import type { RunView } from '../../shared/protocol';
-import { fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import type { UiState } from '../vscode';
@@ -91,12 +91,12 @@ function RunCard({ run: r, now, selected, onClick, tag, hint }: { run: RunView; 
       <div class="run-card-meta">
         <span>{s.label}</span>
         <span>
-          {r.totals.agentsDone}/{r.totals.agentsTotal} agents
+          {fmtCount(r.totals.agentsDone)}/{fmtCount(r.totals.agentsTotal)} {r.totals.agentsTotal === 1 ? 'agent' : 'agents'}
         </span>
         <span>{fmtTokens(r.totals.tokens.output)} out</span>
         <CostBadge cost={r.totals.cost} />
       </div>
-      <div class="mini-progress" title={`${r.totals.agentsDone}/${r.totals.agentsTotal} agents done`} aria-hidden="true">
+      <div class="mini-progress" title={`${fmtCount(r.totals.agentsDone)}/${fmtCount(r.totals.agentsTotal)} ${r.totals.agentsTotal === 1 ? 'agent' : 'agents'} done`} aria-hidden="true">
         <span class="seg tone-bg-ok" style={{ width: `${seg(['done', 'cached']) * 100}%` }} />
         <span class="seg tone-bg-run" style={{ width: `${seg(['running']) * 100}%` }} />
         <span class="seg tone-bg-err" style={{ width: `${seg(['failed']) * 100}%` }} />

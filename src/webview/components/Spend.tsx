@@ -1,7 +1,7 @@
 import { Fragment } from 'preact';
 import type { BudgetStatus, SpendDay, SpendItemRow, SpendKind, SpendRange, SpendRow, SpendView } from '../../shared/spend';
 import { KIND_LABEL, SPEND_RANGES } from '../../shared/spend';
-import { fmtBytes, fmtCost, fmtTokens, fmtUsd } from '../../shared/format';
+import { fmtBytes, fmtCost, fmtTokens, fmtUsd, plural } from '../../shared/format';
 import { onTablistKey } from '../hooks';
 import type { UiState } from '../vscode';
 import { Empty, Icon, Stat } from './common';
@@ -66,7 +66,7 @@ function Progress({ v }: { v: SpendView }) {
     <div class="banner" role="status">
       <Icon name="loading~spin" />
       <span>
-        Reading transcripts: {pct}% of {fmtBytes(v.totalBytes)} ({v.files} files). Figures are partial until this finishes.
+        Reading transcripts: {pct}% of {fmtBytes(v.totalBytes)} ({plural(v.files, 'file')}). Figures are partial until this finishes.
       </span>
     </div>
   );
@@ -215,7 +215,7 @@ export function SpendPanel(props: {
             </div>
             {v.perRun && (
               <p class="muted">
-                Per-run budget {fmtUsd(v.perRun.limit)}: {v.perRun.over.length ? `${v.perRun.over.length} run${v.perRun.over.length === 1 ? '' : 's'} or agents over it in this range.` : 'none over it in this range.'}
+                Per-run budget {fmtUsd(v.perRun.limit)}: {v.perRun.over.length ? `${plural(v.perRun.over.length, 'run or agent', 'runs or agents')} over it in this range.` : 'none over it in this range.'}
               </p>
             )}
           </>
@@ -264,7 +264,7 @@ function DayChart({ days }: { days: SpendDay[] }) {
   const max = Math.max(...days.map((d) => d.usd), 0);
   const total = days.reduce((n, d) => n + d.usd, 0);
   const top = days.reduce<SpendDay | undefined>((a, d) => (!a || d.usd > a.usd ? d : a), undefined);
-  const summary = `Daily spend over ${days.length} days: ${fmtUsd(total)} in total${top && top.usd > 0 ? `, highest ${fmtUsd(top.usd)} on ${dayLabel(top.day, true)}` : ''}. Use “Show table” for every day.`;
+  const summary = `Daily spend over ${plural(days.length, 'day')}: ${fmtUsd(total)} in total${top && top.usd > 0 ? `, highest ${fmtUsd(top.usd)} on ${dayLabel(top.day, true)}` : ''}. Use “Show table” for every day.`;
   const step = days.length <= 7 ? 1 : days.length <= 30 ? 5 : 15;
   return (
     <figure class="spend-chart-wrap">

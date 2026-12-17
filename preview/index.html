@@ -2,13 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'">
 <title>Workflow Lens · preview</title>
-<!-- Preview harness: renders the real webview bundle with fixture data (npm run preview:fixture)
-     and VS Code "Dark Modern" / "Light Modern" theme variables. Query params:
-     ?run=<runId>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens
-     &theme=dark|light&filter=all|active|finished&empty=1
-     &section=runs|tasks|agents|defs|skills&task=<taskId or description>&sagent=<agentId or label>&def=<subagent name>&skill=<skill name>
-     &view=library&lib=<workflow name> (the Library, from the fixture's runs) &compare=1 (the run against another of the same workflow) -->
+<!-- Preview harness: renders the real webview bundle with fixture data and VS Code "Dark Modern" /
+     "Light Modern" theme variables. Run `npm run preview:fixture` and open the URL it prints
+     (http://127.0.0.1:5177/preview/index.html). Query params:
+     ?section=runs|tasks|agents|defs|skills|sessions|spend|health|context|code &theme=dark|light &empty=1
+     &run=<runId or name>&agent=<label or key>&tab=timeline|logs|result&itab=activity|prompt|output|files|images|tokens|requests
+     &filter=all|active|finished &task=<taskId or description> &sagent=<agentId or label> &def=<name> &skill=<name>
+     &view=library&lib=<workflow name> &compare=1 &request=queued|delivered|done|failed|timeout|fallback
+     &bridge=off|outdated|broken &cost=off &loading=1
+     &sub=<health: problems|hooks|mcp; context: memory|settings; code: prs|worktrees|storage> &pick=<id, name or title>
+     &closed=1 (sessions) &range=7|30|90&table=1 (spend) &days=<n>&all=1 (health, code) &folder=<name>&group=<settings group> (context) -->
 <link rel="stylesheet" href="../dist/media/codicon.css">
 <link rel="stylesheet" href="../dist/webview.css">
 <style>
@@ -46,74 +51,7 @@
 </head>
 <body>
 <div id="app"></div>
-<script>
-(async () => {
-  const q = new URLSearchParams(location.search);
-  document.body.className = `${q.get('theme') === 'light' ? 'light vscode-light' : 'dark vscode-dark'}`;
-  const fx = q.get('empty') ? { runs: [], details: {}, generatedAt: Date.now() } : await (await fetch('./fixture.json', { cache: 'no-store' })).json();
-  const tasks = fx.tasks || [], agents = fx.agents || [], sessions = fx.sessions || [], defs = fx.defs || [], skills = fx.skills || [];
-  const defQ = q.get('def');
-  const pickDef = defQ ? defs.find((d) => d.name === defQ && !d.shadowedBy) || defs.find((d) => d.name === defQ) : undefined;
-  const skillQ = q.get('skill');
-  const pickSkill = skillQ ? skills.find((x) => x.name === skillQ && !x.shadowedBy) || skills.find((x) => x.name === skillQ) : undefined;
-  const taskQ = q.get('task'), agentQ2 = q.get('sagent');
-  const pickTask = taskQ ? tasks.find((t) => t.id === taskQ || t.description === taskQ) : undefined;
-  const flatAgents = (l) => l.flatMap((a) => [a, ...flatAgents(a.children || [])]);
-  const pickSAgent = agentQ2 ? flatAgents(agents).find((a) => a.agentId === agentQ2 || a.label === agentQ2) : undefined;
-  // Freeze "now" at fixture time so elapsed values are meaningful.
-  const offset = Date.now() - fx.generatedAt;
-  const RealDate = Date; const realNow = RealDate.now.bind(RealDate);
-  Date.now = () => realNow() - offset;
-  const runs = fx.runs;
-  const pickRun = runs.find((r) => r.runId === q.get('run') || r.name === q.get('run')) || runs[0];
-  const agentQ = q.get('agent');
-  const pickAgent = pickRun && agentQ ? pickRun.agents.find((a) => a.key === agentQ || a.label === agentQ) : undefined;
-  const send = (m) => window.dispatchEvent(new MessageEvent('message', { data: m }));
-  let state = {
-    section: q.get('section') || (pickTask ? 'tasks' : pickSAgent ? 'agents' : pickDef ? 'defs' : pickSkill ? 'skills' : 'runs'),
-    def: pickDef ? { id: pickDef.id, source: pickDef.source, name: pickDef.name } : null,
-    skill: pickSkill ? { id: pickSkill.id, source: pickSkill.source, name: pickSkill.name } : null,
-    task: pickTask ? { sessionId: pickTask.sessionId, taskId: pickTask.id } : null,
-    agentRef: pickSAgent ? { scope: 'session', sessionId: pickSAgent.sessionId, agentId: pickSAgent.agentId } : null,
-    runId: pickRun && pickRun.runId, agentKey: pickAgent ? pickAgent.key : null,
-    filter: q.get('filter') || 'all', search: '', tab: q.get('tab') || 'timeline', inspectorTab: q.get('itab') || 'activity',
-  };
-  // Block 5: the Library (synthesized from the fixture's runs) and comparing two runs.
-  if (q.get('view') === 'library') Object.assign(state, { runsView: 'library', libraryName: q.get('lib') || null });
-  const partner = q.get('compare') && pickRun ? runs.find((r) => r.runId !== pickRun.runId && r.name === pickRun.name) || runs.find((r) => r.runId !== pickRun.runId) : undefined;
-  if (partner) state.compare = [pickRun.runId, partner.runId];
-  const hex = (i) => i.toString(16).padStart(24, '0');
-  const libraryOf = (rs) => {
-    const groups = new Map();
-    rs.forEach((r, i) => {
-      const g = groups.get(r.name) || { name: r.name, description: r.description, scripts: [], runs: [], lastAt: 0 };
-      groups.set(r.name, g);
-      if (r.scriptPath) g.scripts.push({ id: hex(i + 1), source: 'session', path: r.scriptPath, display: r.scriptPath.replace(/^.*\/projects\//, '~/.claude/projects/'), name: r.name, mtime: r.startedAt, runId: r.runId, sessionId: r.sessionId, project: r.project });
-      g.runs.push({ runId: r.runId, sessionId: r.sessionId, scriptId: r.scriptPath ? hex(i + 1) : undefined, tracked: true, status: r.status, startedAt: r.startedAt, endedAt: r.endedAt, args: i % 3 === 0 ? '{"topic":"auth","depth":2}' : i % 3 === 1 ? '' : undefined });
-      g.lastAt = Math.max(g.lastAt, r.startedAt || 0);
-    });
-    const list = [...groups.values()];
-    if (list[0]) list[0].scripts.unshift({ id: hex(999), source: 'project', path: '/work/project/.claude/workflows/' + list[0].name + '.js', display: '.claude/workflows/' + list[0].name + '.js', name: list[0].name, mtime: Date.now() - 3600e3 });
-    return { groups: list, folders: ['.claude/workflows', '~/.claude/workflows'] };
-  };
-  window.acquireVsCodeApi = () => ({
-    getState: () => state,
-    setState: (s) => { state = s; },
-    postMessage: (m) => {
-      if (m.type === 'ready') send({ type: 'state', runs, tasks, agents, sessions, requests: q.get('request') ? [{ id: 'x', runId: pickRun.runId, action: 'stop', workflowName: pickRun.name, state: q.get('request'), requestedAt: Date.now() - 3000, updatedAt: Date.now() - 1000 }] : [], bridge: { installed: !['off', 'broken'].includes(q.get('bridge')), state: q.get('bridge') || 'installed', detail: '.claude/settings.local.json', reason: q.get('bridge') === 'outdated' ? 'version 0.1.0 is installed; this extension has 0.2.0' : q.get('bridge') === 'broken' ? 'the FileChanged hook runs ~/.claude/workflow-lens/bridge/hook.mjs, which does not exist' : undefined }, showCost: q.get('cost') !== 'off', now: Date.now() });
-      if (m.type === 'ready') send({ type: 'definitions', defs, projectScope: true });
-      if (m.type === 'ready') send({ type: 'skills', skills, projectScope: true });
-      if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'run') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.details[m.ref.runId] || {})[m.ref.agentKey] || null }), 10);
-      if (m.type === 'selectAgent' && m.ref && m.ref.scope === 'session') setTimeout(() => send({ type: 'agentDetail', ref: m.ref, detail: (fx.sessionDetails || {})[`${m.ref.sessionId}/${m.ref.agentId}`] || null }), 10);
-      if (m.type === 'libraryVisible' && m.visible) setTimeout(() => send({ type: 'library', view: libraryOf(runs) }), 10);
-      if (m.type === 'selectTask' && m.sessionId) setTimeout(() => send((fx.outputs || {})[`${m.sessionId}/${m.taskId}`] ? { type: 'taskOutput', ...fx.outputs[`${m.sessionId}/${m.taskId}`] } : { type: 'taskOutput', sessionId: m.sessionId, taskId: m.taskId, text: '', size: 0, truncated: false, error: 'No output file in the fixture.' }), 10);
-    },
-  });
-  const s = document.createElement('script');
-  s.src = '../dist/webview.js';
-  s.onload = () => setTimeout(() => { window.__previewReady = true; }, 250);
-  document.body.appendChild(s);
-})();
-</script>
+<!-- The stand-in host and fixture loading: scripts/preview/page.ts (built by npm run preview:fixture). -->
+<script src="../dist/preview.js"></script>
 </body>
 </html>
