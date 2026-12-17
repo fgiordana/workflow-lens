@@ -11,6 +11,7 @@
 // new workspace's workspaceState starts empty. So the intent is written to globalState before the
 // change, and the extension that starts again adopts the folder and tells the user once.
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { noteText } from '../shared/code';
 import { explorerFolderName, worktreeTitle } from '../shared/worktreeLens';
@@ -119,8 +120,21 @@ export class ExplorerFolders implements vscode.Disposable {
     if (d.includes(real)) await this.ctx.workspaceState.update(DISMISSED_KEY, d.filter((x) => x !== real));
   }
 
+  /**
+   * The real path of each workspace folder ('' for non-file folders). A deleted folder has no real
+   * path any more (realOr falls back to the path as written), so a tracked folder is also matched
+   * by the path it was added with: otherwise a worktree under a symlinked path (/tmp on macOS)
+   * would no longer be recognised once its folder is deleted.
+   */
   private folderReals(): string[] {
-    return (vscode.workspace.workspaceFolders ?? []).map((f) => (f.uri.scheme === 'file' ? realOr(f.uri.fsPath) : ''));
+    const tracked = this.tracked();
+    return (vscode.workspace.workspaceFolders ?? []).map((f) => {
+      if (f.uri.scheme !== 'file') return '';
+      const r = realOr(f.uri.fsPath);
+      if (tracked.some((t) => t.real === r)) return r;
+      const p = path.resolve(f.uri.fsPath);
+      return tracked.find((t) => path.resolve(t.path) === p)?.real ?? r;
+    });
   }
 
   /** Whether a worktree is a folder of this window, and who added it. */
@@ -134,7 +148,11 @@ export class ExplorerFolders implements vscode.Disposable {
   states(): Map<string, 'added' | 'user'> {
     const reals = this.folderReals();
     const tracked = new Set(this.tracked().map((t) => t.real));
-    return new Map(reals.filter(Boolean).map((r, i) => [r, i > 0 && tracked.has(r) ? ('added' as const) : ('user' as const)]));
+    const out = new Map<string, 'added' | 'user'>();
+    reals.forEach((r, i) => {
+      if (r && !out.has(r)) out.set(r, i > 0 && tracked.has(r) ? 'added' : 'user');
+    });
+    return out;
   }
 
   /** A workspace folder Workflow Lens added (the window's own worktree header leaves these out). */
@@ -157,7 +175,10 @@ export class ExplorerFolders implements vscode.Disposable {
     if (!pending.length) return;
     const now = Date.now();
     const reals = this.folderReals();
-    const mine = pending.filter((p) => now - p.at < PENDING_MS && now >= p.at && reals.indexOf(p.real) > 0 && reals[0] === p.from);
+    // Only the window that asked: it became an untitled workspace holding its first folder and this one
+    // (globalState is shared by every window; a saved workspace the user built never adopts).
+    const restarted = vscode.workspace.workspaceFile?.scheme === 'untitled' && reals.length === 2;
+    const mine = pending.filter((p) => restarted && now - p.at < PENDING_MS && now >= p.at && reals[1] === p.real && reals[0] === p.from);
     const rest = pending.filter((p) => now - p.at < PENDING_MS && now >= p.at && !mine.includes(p));
     await this.ctx.globalState.update(PENDING_KEY, rest.length ? rest : undefined);
     if (!mine.length) return;
@@ -186,18 +207,27 @@ export class ExplorerFolders implements vscode.Disposable {
     return p;
   }
 
-  private foldersChanged(ms = 8000): Promise<void> {
+  /** Resolves true when the folders changed, false when nothing happened within `ms`. */
+  private foldersChanged(ms = 8000): Promise<boolean> {
     return new Promise((resolve) => {
       const t = setTimeout(() => {
         sub.dispose();
-        resolve();
+        resolve(false);
       }, ms);
       const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => {
         clearTimeout(t);
         sub.dispose();
-        resolve();
+        resolve(true);
       });
     });
+  }
+
+  /** Drops this window's pending entry for a folder (other windows' entries expire on their own). */
+  private async dropPending(real: string, from: string) {
+    const v = this.ctx.globalState.get<unknown>(PENDING_KEY);
+    if (!Array.isArray(v)) return;
+    const rest = (v as Pending[]).filter((p) => p && !(p.real === real && p.from === from));
+    if (rest.length !== v.length) await this.ctx.globalState.update(PENDING_KEY, rest.length ? rest : undefined);
   }
 
   /** Adding a folder to this window turns it into an untitled multi-root workspace (and restarts the extensions). */
@@ -221,27 +251,29 @@ export class ExplorerFolders implements vscode.Disposable {
         if (opts.reveal) await this.reveal(uri);
         return 'already';
       }
-      const folders = vscode.workspace.workspaceFolders ?? [];
       const reload = this.willReload();
+      const first = vscode.workspace.workspaceFolders?.[0];
+      const from = first ? realOr(first.uri.fsPath) : '';
       const entry: Tracked = { real: w.real, path: w.path, name: explorerFolderName(w), auto: opts.auto || undefined, at: Date.now() };
       // Written before the change: the extension may be restarted before updateWorkspaceFolders settles.
       await this.setTracked([...this.tracked().filter((t) => t.real !== w.real), entry]);
       await this.undismiss(w.real);
-      if (reload && folders[0]) {
+      if (reload && first) {
         const old = this.ctx.globalState.get<Pending[]>(PENDING_KEY) ?? [];
-        await this.ctx.globalState.update(PENDING_KEY, [...(Array.isArray(old) ? old : []).filter((p) => p && p.real !== w.real).slice(-10), { ...entry, from: realOr(folders[0].uri.fsPath) }]);
+        await this.ctx.globalState.update(PENDING_KEY, [...(Array.isArray(old) ? old : []).filter((p) => p && p.real !== w.real).slice(-10), { ...entry, from }]);
       }
       const changed = this.foldersChanged();
-      const ok = vscode.workspace.updateWorkspaceFolders(folders.length, null, { uri, name: entry.name });
+      // Read again just before the change (no await in between): the folders may have changed meanwhile.
+      const ok = vscode.workspace.updateWorkspaceFolders(vscode.workspace.workspaceFolders?.length ?? 0, null, { uri, name: entry.name });
       if (!ok) {
         await this.setTracked(this.tracked().filter((t) => t.real !== w.real));
-        if (reload) await this.ctx.globalState.update(PENDING_KEY, undefined);
+        if (reload) await this.dropPending(w.real, from);
         void vscode.window.showWarningMessage(noteText(`Workflow Lens: VS Code did not add ${w.path} to the workspace.`));
         return 'failed';
       }
-      await changed;
-      // Still running: no restart happened (or not yet); the pending entry is no longer needed.
-      if (reload) await this.ctx.globalState.update(PENDING_KEY, undefined);
+      // Still running after the change: no restart happened, so the pending entry is not needed. When
+      // no change was seen yet, the restart may only be slow: the entry is left to expire.
+      if ((await changed) && reload) await this.dropPending(w.real, from);
       this.emitter.fire();
       if (opts.reveal) await this.reveal(uri);
       return 'shown';
@@ -252,8 +284,7 @@ export class ExplorerFolders implements vscode.Disposable {
   hide(real: string, opts: { quiet?: boolean; reason?: string } = {}): Promise<boolean> {
     return this.serial(async () => {
       const t = this.tracked().find((x) => x.real === real);
-      const reals = this.folderReals();
-      const i = reals.indexOf(real);
+      const i = this.folderReals().indexOf(real);
       if (!t) {
         if (!opts.quiet && i >= 0) void vscode.window.showInformationMessage('Workflow Lens: this folder was not added by Workflow Lens, so it stays (remove it with File > Remove Folder from Workspace).');
         return false;
@@ -270,11 +301,20 @@ export class ExplorerFolders implements vscode.Disposable {
       this.removing.add(real);
       // Hidden by the user: autoShow does not add it again (a removed worktree needs no such note).
       if (!opts.reason) await this.dismiss([real]);
+      // The index again, just before the change (no await in between): the folders may have changed
+      // meanwhile, and a stale index would remove another folder.
+      const now = this.folderReals().indexOf(real);
+      if (now <= 0) {
+        this.removing.delete(real);
+        this.emitter.fire();
+        return false;
+      }
       const changed = this.foldersChanged();
-      const ok = vscode.workspace.updateWorkspaceFolders(i, 1);
+      const ok = vscode.workspace.updateWorkspaceFolders(now, 1);
       if (ok) await changed;
       this.removing.delete(real);
-      await this.setTracked(this.tracked().filter((x) => x.real !== real));
+      if (ok) await this.setTracked(this.tracked().filter((x) => x.real !== real));
+      else if (!opts.reason) await this.undismiss(real);
       this.emitter.fire();
       if (ok && opts.reason) vscode.window.setStatusBarMessage(noteText(`Workflow Lens: removed ${t.name} from the Explorer (${opts.reason}).`, 200), 8000);
       return ok;

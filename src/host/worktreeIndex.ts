@@ -50,6 +50,9 @@ export class WorktreeIndex implements vscode.Disposable {
   private readonly defaults = new Map<string, { at: number; branch?: string }>();
   /** The workspace folders' repositories (until the folders change). */
   private repos?: RepoInfo[];
+  /** Bumped when the workspace folders change: a listing started before is out of date. */
+  private gen = 0;
+  private loadingGen = 0;
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
   private readonly disposables: vscode.Disposable[] = [this.emitter];
@@ -59,6 +62,7 @@ export class WorktreeIndex implements vscode.Disposable {
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         this.at = 0;
         this.repos = undefined;
+        this.gen++;
         void this.refresh(true);
       }),
     );
@@ -82,9 +86,11 @@ export class WorktreeIndex implements vscode.Disposable {
 
   /** Lists the worktrees again (now when forced, else unless the last listing is recent); one listing at a time. */
   refresh(force = false): Promise<IndexedWorktree[]> {
-    if (this.loading) return this.loading;
+    // A listing that started before the folders changed: forced callers get a fresh one after it.
+    if (this.loading) return force && this.loadingGen !== this.gen ? this.loading.then(() => this.refresh(true)) : this.loading;
     const t = Date.now();
     if (!force && this.at && t - this.at <= TTL_MS && t >= this.at) return Promise.resolve(this.list);
+    this.loadingGen = this.gen;
     this.loading = this.read()
       .then((list) => {
         this.list = list;
@@ -127,6 +133,7 @@ export class WorktreeIndex implements vscode.Disposable {
   /** The repositories of the workspace folders, once per set of folders (one per shared .git folder). */
   private async repositories(): Promise<RepoInfo[]> {
     if (this.repos) return this.repos;
+    const gen = this.gen;
     const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
     const seen = new Set<string>();
     const repos: RepoInfo[] = [];
@@ -138,7 +145,7 @@ export class WorktreeIndex implements vscode.Disposable {
       seen.add(key);
       repos.push(info);
     }
-    this.repos = repos;
+    if (gen === this.gen) this.repos = repos;
     return repos;
   }
 

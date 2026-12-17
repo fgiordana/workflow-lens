@@ -6,6 +6,7 @@ import type { WorkflowStore } from '../data/store';
 import type { LiveSessionView } from '../shared/sessions';
 import { parseWorktreeLensMsg, worktreeTitle, type WorktreeLink } from '../shared/worktreeLens';
 import { ExplorerFolders } from './explorerFolders';
+import { WindowWorktrees } from './windowWorktree';
 import { CHANGES_VIEW, WorktreeChangesView, type ChangeNode } from './worktreeChangesView';
 import { WorktreeIndex, type IndexedWorktree } from './worktreeIndex';
 
@@ -59,7 +60,11 @@ export class WorktreeLens implements vscode.Disposable {
         this.emitter.fire();
         this.autoTick();
       }),
-      this.explorer.onDidChange(() => this.emitter.fire()),
+      this.explorer.onDidChange(() => {
+        // The window's own worktree header leaves out the folders Workflow Lens added (adopted after a restart too).
+        WindowWorktrees.instance?.schedule();
+        this.emitter.fire();
+      }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('workflowLens.worktrees.autoShow')) {
           this.syncSessionsWatch();

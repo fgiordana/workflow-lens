@@ -29,7 +29,8 @@ export class WindowWorktrees implements vscode.Disposable {
     return this.list.map(({ folder, path, name, branch, head }) => ({ folder, path, name, ...(branch ? { branch } : {}), ...(head ? { head } : {}) }));
   }
 
-  private schedule() {
+  /** Reads the folders again shortly (also when the set of folders Workflow Lens added changes). */
+  schedule() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.refresh(), 300);
   }
