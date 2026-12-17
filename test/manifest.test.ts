@@ -154,6 +154,15 @@ test('package: tree item menus show for the context values the trees set (and ev
   expect('skills', 'skill:listed', ['showSkill@inline@1', 'showSkill@1_open@1']);
   expect('skills', 'skills-group:project', ['newSkill@inline@1']);
   expect('skills', 'skills-group:user', ['newSkill@inline@1']);
+  // Worktree changes: wtcFile:<group>:<exists|gone>:<explorer|noexplorer>; Reveal only for an existing file in the Explorer, else Show Worktree in Explorer
+  const fileOpen = ['openWorktreeFile@inline@1', 'openWorktreeFile@1_open@1', 'openWorktreeChange@1_open@2', 'copyWorktreeFilePath@3_copy@1'];
+  expect('worktreeChanges', 'wtcFile:uncommitted:exists:explorer', [...fileOpen, 'revealWorktreeFile@2_reveal@1']);
+  expect('worktreeChanges', 'wtcFile:branch:exists:explorer', [...fileOpen, 'revealWorktreeFile@2_reveal@1']);
+  expect('worktreeChanges', 'wtcFile:uncommitted:gone:explorer', fileOpen);
+  expect('worktreeChanges', 'wtcFile:branch:exists:noexplorer', [...fileOpen, 'showChangesWorktreeInExplorer@2_reveal@1']);
+  expect('worktreeChanges', 'wtcGroup:uncommitted', []);
+  expect('worktreeChanges', 'wtcFolder', []);
+  expect('worktreeChanges', 'wtcNote', []);
   // every entry shows for at least one of these
   for (const e of entries) {
     const view = e.when.match(/view == workflowLens\.(\w+)/)?.[1];
@@ -163,4 +172,5 @@ test('package: tree item menus show for the context values the trees set (and ev
   const tasks = read('src/host/tasks.ts');
   assert.ok(tasks.includes("item.contextValue = `task:${t.status === 'running' ? 'running' : 'done'}:${t.kind}`;"));
   assert.ok(tasks.includes("item.contextValue = stopAgentProblem(a) ? 'agent:standalone' : 'agent:standalone:running';"));
+  assert.ok(read('src/host/worktreeChangesView.ts').includes("item.contextValue = `wtcFile:${node.group}:${exists ? 'exists' : 'gone'}:${inExplorer ? 'explorer' : 'noexplorer'}`;"));
 });

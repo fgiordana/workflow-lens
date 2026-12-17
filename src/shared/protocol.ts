@@ -677,6 +677,8 @@ export type HostToWebview =
       now: number;
       /** This window's folders that are linked git worktrees (not the main checkout). */
       windowWorktrees?: import('./windowWorktree').WindowWorktreeView[];
+      /** The worktrees of the workspace's repositories (Changes, Show / Hide in Explorer links; see src/shared/worktreeLens.ts). */
+      worktreeLinks?: import('./worktreeLens').WorktreeLink[];
     }
   | { type: 'agentDetail'; ref: AgentRef; detail: AgentDetail | null }
   /** The logs and result of the run the webview selected (selectRun), sent again when they change. */
@@ -776,7 +778,9 @@ export type WebviewToHost =
   /** Open the diff editor on two runs' results or logs. */
   | { type: 'diffRuns'; runIds: [string, string]; what: 'result' | 'logs' }
   /** Code section requests; the host validates them (parseCodeRequest) and re-resolves every target. */
-  | ({ type: 'code' } & CodeRequest);
+  | ({ type: 'code' } & CodeRequest)
+  /** A worktree's changes in the Worktree changes view, or Show / Hide in Explorer (the host re-resolves the id from a fresh git listing). */
+  | { type: 'worktreeLens'; action: import('./worktreeLens').WorktreeLensAction; id: string };
 
 /**
  * In the Workflows section, agents nested under a workflow agent are selected with this key

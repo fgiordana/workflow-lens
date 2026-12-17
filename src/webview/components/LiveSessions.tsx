@@ -9,6 +9,7 @@ import { AGENT_STATUS, Dot, Empty, Icon, RUN_STATUS, Stat, TaskPill } from './co
 import { useShowCost } from './Cost';
 import { PrChips } from './PrChips';
 import type { FilteredSection } from '../sessionFilter';
+import { WorktreeActions } from './WorktreeActions';
 
 /** A session's pull requests (from the tracked history), for its chips. */
 type PrsOf = (sessionId: string) => string[] | undefined;
@@ -375,6 +376,7 @@ export function LiveSessionPanel(props: {
             <Icon name="list-flat" /> All sessions
           </button>
           <WorktreeChip s={s} onWorktree={props.onWorktree} />
+          {s.live && <WorktreeActions id={s.worktree?.id} compact />}
           {!!props.prs?.length && (
             <span class="run-prs">
               <span class="muted">pull requests</span> <PrChips urls={props.prs} max={8} label="Pull requests of the session" />

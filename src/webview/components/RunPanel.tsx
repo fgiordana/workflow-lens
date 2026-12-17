@@ -11,6 +11,7 @@ import { AGENT_STATUS, AgentIcon, Empty, Icon, Stat, StatusPill } from './common
 import { costTitle, useShowCost } from './Cost';
 import { PrChips } from './PrChips';
 import { SkillChips } from './Skills';
+import { RunWorktrees } from './WorktreeActions';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -68,6 +69,7 @@ export function RunPanel(props: {
               <span class="muted">pull requests</span> <PrChips urls={r.prs} max={8} label="Pull requests the run's agents created" />
             </span>
           )}
+          <RunWorktrees runId={r.runId} />
         </div>
         <div class="stats">
           <Stat label="Elapsed" value={elapsed} sub={r.endedAt ? 'final' : undefined} />

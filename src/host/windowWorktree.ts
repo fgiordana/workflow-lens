@@ -17,7 +17,8 @@ export class WindowWorktrees implements vscode.Disposable {
   readonly onDidChange = this.emitter.event;
   private readonly disposables: vscode.Disposable[] = [this.emitter];
 
-  constructor() {
+  /** `exclude`: folders to leave out (the worktrees Workflow Lens added to the Explorer: this window is not "in" them). */
+  constructor(private readonly exclude: (folder: string) => boolean = () => false) {
     WindowWorktrees.instance = this;
     this.disposables.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.schedule()));
     void this.refresh();
@@ -28,7 +29,8 @@ export class WindowWorktrees implements vscode.Disposable {
     return this.list.map(({ folder, path, name, branch, head }) => ({ folder, path, name, ...(branch ? { branch } : {}), ...(head ? { head } : {}) }));
   }
 
-  private schedule() {
+  /** Reads the folders again shortly (also when the set of folders Workflow Lens added changes). */
+  schedule() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.refresh(), 300);
   }
@@ -36,7 +38,7 @@ export class WindowWorktrees implements vscode.Disposable {
   private async refresh() {
     this.timer = undefined;
     const seq = ++this.seq;
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file' && !this.exclude(f.uri.fsPath)).map((f) => f.uri.fsPath);
     const found = (await Promise.all(folders.map((f) => windowWorktreeOf(f)))).filter((w): w is WindowWorktree => !!w);
     if (seq !== this.seq) return;
     // The HEAD watchers change only with the set of worktrees (a commit rewrites HEAD when detached).

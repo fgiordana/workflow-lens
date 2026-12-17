@@ -9,6 +9,8 @@ import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
 import { CodeController, registerCodeCommands } from './code';
 import { WindowWorktrees } from './windowWorktree';
+import { WorktreeLens } from './worktreeLens';
+import { addedByLens } from './explorerFolders';
 import { windowWorktreeLabel } from '../shared/windowWorktree';
 import { DefinitionsModel, DefinitionsTree, definitionsScope, registerDefinitionCommands } from './definitions';
 import { DashboardPanel, parseTaskRef, type PanelSelect } from './panel';
@@ -79,10 +81,18 @@ export function activate(ctx: vscode.ExtensionContext) {
   const skillsView = vscode.window.createTreeView('workflowLens.skills', { treeDataProvider: skillsTree, showCollapseAll: true });
   skillsView.onDidChangeVisibility((e) => e.visible && skills.scan(), null, ctx.subscriptions);
   // The Code section (pull requests and commits, worktrees, storage): works only while it shows.
-  const code = new CodeController(store, { projectsDir, workspaceFolders: () => vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [] });
+  const code = new CodeController(store, {
+    projectsDir,
+    workspaceFolders: () => vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? [],
+    onWorktreesChanged: () => {
+      void WorktreeLens.instance?.index.refresh(true);
+      void WorktreeLens.instance?.explorer.reconcile();
+    },
+  });
   ctx.subscriptions.push(code);
   // Whether this window is a linked git worktree (the sidebar header and the status bar tooltip say so).
-  const windowWorktrees = new WindowWorktrees();
+  // Worktrees Workflow Lens added to the Explorer are left out: this window is not "in" them.
+  const windowWorktrees = new WindowWorktrees((folder) => addedByLens(ctx.workspaceState, folder));
   ctx.subscriptions.push(windowWorktrees);
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.command = 'workflowLens.openDashboard';
@@ -230,6 +240,17 @@ export function activate(ctx: vscode.ExtensionContext) {
     showPanel: (section) => showPanel({ section }),
   });
   DashboardPanel.sessions = sessions;
+  // The worktree explorer: Show / Hide in Explorer, the Worktree changes view, workflowLens.worktrees.autoShow.
+  const worktreeLens = new WorktreeLens(ctx, {
+    store,
+    liveSessions: () => sessions.liveViews(),
+    watchSessions: (onUpdate) => {
+      const alive = sessions.keepAlive();
+      const sub = sessions.onDidChangeLive(onUpdate);
+      return { dispose: () => (sub.dispose(), alive.dispose()) };
+    },
+  });
+  ctx.subscriptions.push(worktreeLens);
   ctx.subscriptions.push(
     sessions,
     vscode.commands.registerCommand('workflowLens.showWaitingSessions', () => sessions.pickWaiting()),

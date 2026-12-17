@@ -56,6 +56,8 @@ export interface CodeSink {
 export interface CodeConfig {
   projectsDir: () => string;
   workspaceFolders: () => string[];
+  /** A worktree was removed or pruned (the Explorer folders of removed worktrees go too). */
+  onWorktreesChanged?: () => void;
 }
 
 const COMMIT_SCHEME = 'workflow-lens-commit';
@@ -1112,6 +1114,7 @@ export class CodeController implements vscode.Disposable {
     this.wtSizes.delete(w.id);
     this.worktrees = undefined;
     this.apply();
+    this.config.onWorktreesChanged?.();
   }
 
   private async prune(repoKey: string) {
@@ -1146,6 +1149,7 @@ export class CodeController implements vscode.Disposable {
     if (r.code !== 0) notify.error(`Workflow Lens: git worktree prune failed: ${r.stderr.split('\n')[0] || r.code}`);
     this.worktrees = undefined;
     this.apply();
+    this.config.onWorktreesChanged?.();
   }
 
   // ---------------------------------------------------------------- storage

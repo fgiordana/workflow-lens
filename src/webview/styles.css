@@ -709,3 +709,11 @@ body.vscode-high-contrast .spend-seg, body.vscode-high-contrast .budget-fill, bo
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* Links to the worktree explorer: Changes and the Explorer toggle (Worktrees tab, sessions, runs). */
+.wt-actions { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
+.wt-actions .icon-btn { width: 22px; height: 22px; }
+.wt-actions .icon-btn .codicon { font-size: 13px !important; }
+.wt-actions [aria-pressed='true'] .codicon { color: var(--accent); }
+.run-worktrees { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.wt-link { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }

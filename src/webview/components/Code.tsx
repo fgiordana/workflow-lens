@@ -27,6 +27,7 @@ import { optionId } from '../a11y';
 import { onTablistKey, useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
 import { Dot, Empty, Icon, Stat } from './common';
+import { WorktreeActions } from './WorktreeActions';
 
 // ---------------------------------------------------------------- state (shared by the list and the panel)
 
@@ -917,7 +918,7 @@ function WorktreesMain(props: { s: CodeState; c: CodeUi; setCode: (p: Partial<Co
                           <button type="button" class="row-link" onClick={() => props.setCode({ worktree: x.id })} title={x.path}>
                             {x.main ? `${baseName(x.path)} (main)` : baseName(x.path)}
                           </button>{' '}
-                          <WorktreeFlags w={x} /> <WorktreeUse w={x} links={props.links} />
+                          <WorktreeFlags w={x} /> <WorktreeUse w={x} links={props.links} /> <WorktreeActions id={x.id} compact />
                         </td>
                         <td class="ellipsis mono small">
                           {x.branch ?? (x.detached ? <span class="muted">detached {x.head?.slice(0, 8)}</span> : '')} <MergeChip w={x} base={r.defaultBranch} />
@@ -1085,6 +1086,7 @@ function WorktreePanel({ w, v, now, links, onBack }: { w: WorktreeView; v: Workt
         <div class="actions">
           {!w.prunable && (
             <>
+              <WorktreeActions id={w.id} />
               <button class="btn" onClick={() => post({ type: 'code', action: 'worktree', op: 'open', id: w.id })}>
                 <Icon name="empty-window" /> Open in new window
               </button>
