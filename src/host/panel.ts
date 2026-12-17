@@ -22,6 +22,7 @@ import { ContextController } from './context';
 import type { LibraryModel } from './library';
 import { parseLibraryAction } from '../shared/library';
 import { CodeController } from './code';
+import { WindowWorktrees } from './windowWorktree';
 
 export interface PanelSelect {
   section?: Section;
@@ -116,6 +117,7 @@ export class DashboardPanel implements vscode.Disposable {
     store.on('change', this.onStoreChange);
     this.disposables.push({ dispose: () => store.off('change', this.onStoreChange) });
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
+    if (WindowWorktrees.instance) this.disposables.push(WindowWorktrees.instance.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
@@ -208,6 +210,7 @@ export class DashboardPanel implements vscode.Disposable {
       bridge: this.control.bridgeInfo(),
       showCost,
       now: Date.now(),
+      windowWorktrees: WindowWorktrees.instance?.views() ?? [],
     });
   }
 

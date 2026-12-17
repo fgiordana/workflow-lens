@@ -62,6 +62,7 @@ import { skillUseViews, type SkillListing } from './skills';
 import { TrackedTail, UNUSED_LINE_PREFIXES, type ReadBudget } from './jsonl';
 import { liveSessions, type LiveSession } from './live';
 import { parseScriptMeta, type ScriptMeta } from './scriptmeta';
+import { mergeUrls } from './prTracker';
 import { SessionRecord, readSmallJson, type ReadJob, type SessionAgent } from './session';
 import { TASK_ID_RE, checkTaskOutputPath, taskView, type RunArgs } from './tasks';
 
@@ -162,6 +163,12 @@ const TOOL_GRACE_MS = 60e3;
 
 const ENDED: ReadonlySet<AgentStatus> = new Set(['done', 'cached', 'failed', 'stopped']);
 const flattenAgents = <T extends AgentSummary>(list: T[]): T[] => list.flatMap((a) => [a, ...flattenAgents((a.children ?? []) as T[])]);
+/** A run's pull requests: those its agents created (every attempt, superseded calls and nested agents). */
+const withRunPrs = (run: RunView): RunView => {
+  const prs = mergeUrls(flattenAgents([...run.agents, ...(run.superseded ?? [])]).map((a) => a.prs));
+  if (prs.length) run.prs = prs;
+  return run;
+};
 
 /** One run of a call: a journal "started" line (and its agent transcript); its result is clipped to MAX_AGENT_RESULT_CHARS. */
 type Attempt = JournalAttempt;
@@ -982,9 +989,11 @@ export class WorkflowStore extends EventEmitter {
     const costs: CostEstimate[] = [];
     const attempts: AgentAttempt[] = [];
     const skills: SkillUse[] = [];
+    const prs: string[][] = [];
     for (const at of c.attempts) {
       const x = at.agentId ? rec.agents.get(at.agentId)?.acc : undefined;
       skills.push(...(skillUseViews(x?.skills, x?.model, this.prices) ?? []));
+      if (x?.prs.size) prs.unshift(x.prs.urls());
       tokens = addTokens(tokens, x?.tokens ?? emptyTokens());
       toolCalls += x?.toolCalls ?? 0;
       const cost = x?.costEstimate ?? emptyCost();
@@ -1018,6 +1027,7 @@ export class WorkflowStore extends EventEmitter {
     };
     if (attempts.length > 1) summary.attempts = attempts;
     if (skills.length) summary.skills = skills;
+    if (prs.length) summary.prs = mergeUrls(prs);
     return { summary, superseded };
   }
 
@@ -1140,6 +1150,7 @@ export class WorkflowStore extends EventEmitter {
     };
     const skills = skillUseViews(acc.skills, model ?? s.model, this.prices);
     if (skills) view.skills = skills;
+    if (acc.prs.size) view.prs = acc.prs.urls();
     return { view, own };
   }
 
@@ -1228,7 +1239,7 @@ export class WorkflowStore extends EventEmitter {
     }
 
     const runs = [...this.runs.values()]
-      .map((r) => this.attachNested(this.view(r, { launches: launches.get(r.runId), nested: nested.get(r.runId) }), nested.get(r.runId), own, now))
+      .map((r) => withRunPrs(this.attachNested(this.view(r, { launches: launches.get(r.runId), nested: nested.get(r.runId) }), nested.get(r.runId), own, now)))
       .sort((a, b) => order[a.status] - order[b.status] || (b.lastActivity ?? 0) - (a.lastActivity ?? 0));
 
     const tasks: BackgroundTaskView[] = [];
@@ -1247,6 +1258,7 @@ export class WorkflowStore extends EventEmitter {
       const agents = flattenAgents(topBySession.get(s.sessionId) ?? []);
       const mainCost = s.mainCost.estimate();
       const last = Math.max(s.lastAt ?? 0, s.fileMtime || 0, ...agents.map((a) => a.lastActivity ?? 0), ...mine.map((t) => t.lastActivity ?? 0));
+      const prs = mergeUrls([s.prs.urls(), ...sessionRuns.map((r) => r.prs), ...agents.map((a) => a.prs)]);
       sessions.push({
         sessionId: s.sessionId,
         project: s.project,
@@ -1260,6 +1272,7 @@ export class WorkflowStore extends EventEmitter {
         taskCount: mine.length,
         loading: s.loading || undefined,
         skills: skillUseViews(s.skills, s.model, this.prices),
+        ...(prs.length ? { prs } : {}),
       });
     }
     const recent = (a: { status: string; lastActivity?: number; startedAt?: number }, b: typeof a) =>

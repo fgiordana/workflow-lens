@@ -10,15 +10,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { ActorFiles, CleanupList, CodeActor, CodePrsView, CodeRequest, CodeTab, CodeUpdate, PrStatus, SessionCode, StorageView, WorktreeView, WorktreesView } from '../shared/code';
-import { CODE_ID_RE, MAX_CLEANUP_BATCH, PR_URL_RE, fmtSize, noteText, parseCodeRequest, staleReason } from '../shared/code';
+import { CODE_ID_RE, MAX_CLEANUP_BATCH, PR_URL_RE, fmtSize, noteText, parseCodeRequest, parsePrUrl, staleReason } from '../shared/code';
 import { CodeScanner, findCommit, mergePrs, sessionCommits, type TranscriptCode } from '../data/codeLinks';
 import { pathSize } from '../data/diskUsage';
 import { Limiter } from '../data/exec';
-import { fetchPrStatus, isFresh } from '../data/gh';
+import { fetchMergedPrsOfBranch, fetchPrStatus, ghHosts, isFresh } from '../data/gh';
 import {
   checkLinkedWorktree,
+  checkedOutElsewhere,
+  gitBranchHead,
   gitDeleteMergedBranch,
+  gitDeleteSquashedBranch,
   gitIsMerged,
+  gitMergeChangesNothing,
+  gitSquashMerged,
   gitShow,
   gitWorktreePrune,
   gitWorktreeRemove,
@@ -36,6 +41,7 @@ import {
   type RepoInfo,
 } from '../data/gitOps';
 import { liveSessions } from '../data/live';
+import { liveSessionCwds, liveSessionsInWorktree, worktreeContaining } from '../data/worktreeUse';
 import { archiveName, checkSessionTrashable, cleanupCandidates, readSessionTitle, scanProject, scanStorage, taskOutputRoots, writeArchive, type SessionIndex, type TrashTarget } from '../data/storage';
 import { listSessionDirs, runDirOf, sessionDirOf, sessionIdOfTranscript } from '../../bridge/claude-layout.mjs';
 import { projectSlug, type WorkflowStore } from '../data/store';
@@ -55,6 +61,8 @@ export interface CodeConfig {
 const COMMIT_SCHEME = 'workflow-lens-commit';
 const SCAN_BUDGET = 16 * 1024 * 1024;
 const SCAN_POLL_MS = 5000;
+/** How often the worktrees' "in use" badges (open sessions, running runs) are refreshed while the tab shows. */
+const USE_EVERY_MS = 4000;
 const SEND_THROTTLE_MS = 400;
 const GH_CONCURRENCY = 4;
 const MAX_FILES_PER_ACTOR = 300;
@@ -120,6 +128,17 @@ export class CodeController implements vscode.Disposable {
   private ghBlocked = new Map<string, number>();
   private statusTimer?: NodeJS.Timeout;
   private statusOut = new Map<string, PrStatus>();
+  /** The pull request chips on screen (runs, sessions, agents): their status is looked up like the tab's rows. */
+  private chipPrs: string[] = [];
+  /** Pull request URLs gh listed as merged for a worktree's branch (may be opened too). */
+  private ghKnownPrs = new Set<string>();
+  /** The store's pull requests (the chips), by snapshot generation. */
+  private storePrs?: { generation: number; urls: Set<string> };
+  /** Merged pull requests of worktree branches (`gh pr list`), by repository, branch and head. */
+  private wtPrs = new Map<string, { at: number; pr?: { number: number; url: string }; failed?: boolean }>();
+  private wtPrsQueued = new Set<string>();
+  /** When the worktrees' "in use" badges were last brought up to date. */
+  private useAt = 0;
 
   // worktrees
   private worktrees?: WorktreesView;
@@ -180,6 +199,7 @@ export class CodeController implements vscode.Disposable {
     this.sinkSubs.forEach((d) => d.dispose());
     this.sink = sink;
     this.lastPrsJson = '';
+    this.chipPrs = []; // a new webview reports its own chips
     this.sinkSubs = [sink.onDidChangeVisibility(() => this.apply())];
     return {
       dispose: () => {
@@ -188,6 +208,7 @@ export class CodeController implements vscode.Disposable {
         this.sinkSubs.forEach((d) => d.dispose());
         this.sinkSubs = [];
         this.view = { tab: null, all: this.view.all, session: null };
+        this.chipPrs = [];
         this.stopAll();
       },
     };
@@ -247,6 +268,14 @@ export class CodeController implements vscode.Disposable {
         this.visiblePrs = m.urls.filter((u) => this.knownPrs.has(u));
         this.pumpGh();
         break;
+      case 'chipPrs': {
+        // The chips' pull requests come from the store's transcript reads (or the scanner's).
+        this.chipPrs = m.urls.filter((u) => this.isKnownPr(u));
+        const known = this.chipPrs.map((u) => this.statuses.get(u)).filter((x): x is PrStatus => !!x);
+        if (known.length) this.post({ kind: 'status', statuses: known });
+        this.pumpGh();
+        break;
+      }
       case 'refresh':
         if (m.tab === 'prs') {
           for (const s of this.statuses.values()) s.fetchedAt = 0;
@@ -267,7 +296,7 @@ export class CodeController implements vscode.Disposable {
         }
         break;
       case 'openPr':
-        if (this.knownPrs.has(m.url) && PR_URL_RE.test(m.url)) void vscode.env.openExternal(vscode.Uri.parse(m.url, true));
+        if (this.isKnownPr(m.url) && PR_URL_RE.test(m.url)) void vscode.env.openExternal(vscode.Uri.parse(m.url, true));
         break;
       case 'openCommit':
         await this.openCommit(m.id);
@@ -316,10 +345,9 @@ export class CodeController implements vscode.Disposable {
     // The transcripts also tell which session created a worktree.
     if (prs || wts) this.kickScan(0);
     else this.stopScan();
-    if (prs) {
-      this.schedulePrs();
-      this.pumpGh();
-    }
+    if (prs) this.schedulePrs();
+    // The tab's rows and the chips on screen elsewhere.
+    if (this.sink?.visible()) this.pumpGh();
     if (wts) {
       if (!this.worktrees) void this.loadWorktrees();
       else this.sendWorktrees();
@@ -411,6 +439,11 @@ export class CodeController implements vscode.Disposable {
           this.annotateWorktrees();
         }
       }
+    }
+    // Sessions open and close, runs end: the worktrees' "in use" badges follow.
+    if (this.worktrees && this.active('worktrees') && Math.abs(Date.now() - this.useAt) >= USE_EVERY_MS) {
+      this.useAt = Date.now();
+      if (this.applyUse()) this.sendWorktrees();
     }
     this.scanTimer = setTimeout(() => this.scanStep(), r.more ? 15 : SCAN_POLL_MS);
   }
@@ -514,21 +547,69 @@ export class CodeController implements vscode.Disposable {
 
   // ---------------------------------------------------------------- pull request status (gh)
 
-  /** Looks up the status of the visible rows that are not fresh, at most GH_CONCURRENCY at a time. */
-  private pumpGh() {
-    if (!this.active('prs') || cfg().get<boolean>('pullRequests.liveStatus', true) === false) return;
+  /**
+   * A pull request URL found in the transcripts (the scanner's, or the store's for the chips), or
+   * one gh listed for a worktree's branch: the only ones looked up or opened.
+   */
+  private isKnownPr(url: string): boolean {
+    if (this.knownPrs.has(url) || this.ghKnownPrs.has(url)) return true;
+    const snap = this.store.getSnapshot();
+    if (this.storePrs?.generation !== snap.generation) {
+      const urls = new Set<string>();
+      const add = (l?: string[]) => l?.forEach((u) => urls.add(u));
+      const walk = (list: Array<{ prs?: string[]; children?: unknown[] }>) => {
+        for (const a of list) {
+          add(a.prs);
+          if (a.children) walk(a.children as typeof list);
+        }
+      };
+      for (const r of snap.runs) {
+        add(r.prs);
+        walk([...r.agents, ...(r.superseded ?? [])]);
+      }
+      walk(snap.agents);
+      for (const x of snap.sessions) add(x.prs);
+      this.storePrs = { generation: snap.generation, urls };
+    }
+    return this.storePrs.urls.has(url);
+  }
+
+  /** The pull requests whose status is wanted now: the Pull requests tab's rows on screen, and the chips on screen anywhere in the dashboard. */
+  private wantedPrs(): string[] {
+    const out = new Set<string>();
+    if (this.active('prs')) for (const u of this.visiblePrs) out.add(u);
+    if (this.sink?.visible()) for (const u of this.chipPrs) out.add(u);
+    return [...out];
+  }
+
+  /** Whether gh lookups under any of these keys (a host, '*' for all, 'list' for gh pr list) wait now; an expired block does not hide an active one. */
+  private ghWaits(...keys: string[]): boolean {
     const now = Date.now();
-    for (const url of this.visiblePrs) {
+    return keys.some((k) => (this.ghBlocked.get(k) ?? 0) > now);
+  }
+
+  /** Looks up the status of the visible rows and chips that are not fresh, at most GH_CONCURRENCY at a time. */
+  private pumpGh() {
+    if (!this.sink?.visible() || cfg().get<boolean>('pullRequests.liveStatus', true) === false) return;
+    const now = Date.now();
+    // A URL in a transcript can name any host, and gh sends GH_ENTERPRISE_TOKEN to every host
+    // that is not github.com: only github.com, GH_HOST and hosts gh is logged in to are asked.
+    const hosts = ghHosts();
+    for (const url of this.wantedPrs()) {
       if (this.ghQueued.has(url) || isFresh(this.statuses.get(url), now)) continue;
       const host = PR_URL_RE.exec(url)?.[1] ?? '';
-      const blocked = this.ghBlocked.get(host) ?? this.ghBlocked.get('*');
-      if (blocked && blocked > now) continue;
+      if (!hosts.has(host.toLowerCase())) {
+        const s: PrStatus = { url, fetchedAt: now, error: { kind: 'auth', message: `Not looked up: gh is not logged in to ${host} (run gh auth login --hostname ${host}, or set GH_HOST to it, then Refresh).` } };
+        this.statuses.set(url, s);
+        this.queueStatus(s);
+        continue;
+      }
+      if (this.ghWaits(host, '*')) continue;
       this.ghQueued.add(url);
       this.queueStatus({ ...(this.statuses.get(url) ?? { url }), pending: true });
       void this.gh.run(async () => {
-        // Still wanted? (The row may have scrolled away, or the tab closed, while it waited.)
-        const blockedNow = this.ghBlocked.get(host) ?? this.ghBlocked.get('*');
-        if (!this.active('prs') || !this.visiblePrs.includes(url) || (blockedNow && blockedNow > Date.now())) {
+        // Still wanted? (The row or chip may have scrolled away, or the tab closed, while it waited.)
+        if (!this.wantedPrs().includes(url) || this.ghWaits(host, '*')) {
           this.ghQueued.delete(url);
           const cur = this.statuses.get(url);
           this.queueStatus(cur ?? { url });
@@ -658,8 +739,74 @@ export class CodeController implements vscode.Disposable {
         w.size = this.wtSizes.get(w.id);
       }
     }
+    this.mergedPrSignals();
+    this.applyUse();
     this.restale();
     this.sendWorktrees();
+  }
+
+  /**
+   * The secondary squash-merge signal: a merged pull request into the default branch whose head
+   * commit is the branch's head. From the statuses already looked up (Pull requests tab, chips),
+   * else, with live status on and the Worktrees tab shown, `gh pr list --head <branch> --state
+   * merged` (through the same limiter and back-off as the status lookups; kept 10 minutes) for
+   * branches that are neither merged nor proved squash-merged.
+   */
+  private mergedPrSignals() {
+    const v = this.worktrees;
+    if (!v) return;
+    const live = cfg().get<boolean>('pullRequests.liveStatus', true) !== false;
+    const now = Date.now();
+    for (const repo of v.repos) {
+      const base = repo.defaultBranch?.replace(/^origin\//, '');
+      if (!base) continue;
+      for (const w of repo.worktrees) {
+        if (w.main || w.merged || w.prunable || w.mergedPr || !w.branch || !w.head) continue;
+        const hit = [...this.statuses.values()].find((x) => x.state === 'MERGED' && x.headOid === w.head && x.base === base);
+        const p = hit ? parsePrUrl(hit.url) : undefined;
+        if (p) {
+          w.mergedPr = { number: p.number, url: p.url };
+          continue;
+        }
+        if (w.squashMerged) continue;
+        const key = `${repo.repo}\0${w.branch}\0${w.head}`;
+        const c = this.wtPrs.get(key);
+        if (c && now - c.at < (c.failed ? 3 * 60e3 : 10 * 60e3) && now >= c.at) {
+          if (c.pr) w.mergedPr = c.pr;
+          continue;
+        }
+        if (!live || !this.active('worktrees') || this.wtPrsQueued.has(key) || this.ghWaits('*', 'list')) continue;
+        this.wtPrsQueued.add(key);
+        const [dir, branch, head] = [repo.repo, w.branch, w.head];
+        void this.gh.run(async () => {
+          if (!this.active('worktrees')) {
+            this.wtPrsQueued.delete(key);
+            return;
+          }
+          const r = await fetchMergedPrsOfBranch(dir, branch);
+          this.wtPrsQueued.delete(key);
+          if ('error' in r) {
+            if (r.error.kind === 'missing') this.ghBlocked.set('*', Date.now() + 15 * 60e3);
+            else if (r.error.kind === 'rate') this.ghBlocked.set('list', Date.now() + 10 * 60e3);
+            this.wtPrs.set(key, { at: Date.now(), failed: true });
+            return;
+          }
+          const pr = r.prs.find((x) => x.headOid === head && x.base === base);
+          if (this.wtPrs.size >= 500) this.wtPrs.delete(this.wtPrs.keys().next().value!);
+          this.wtPrs.set(key, { at: Date.now(), pr: pr ? { number: pr.number, url: pr.url } : undefined });
+          if (!pr) return;
+          this.ghKnownPrs.add(pr.url);
+          for (const rv of this.worktrees?.repos ?? []) for (const x of rv.worktrees) if (rv.repo === dir && x.branch === branch && x.head === head && !x.merged) x.mergedPr = { number: pr.number, url: pr.url };
+          this.restale();
+          this.sendWorktrees();
+        });
+      }
+    }
+  }
+
+  /** The proof git branch -D needs: patch-equivalent to a commit of the default branch (git cherry), and merging it would change nothing (git merge-tree). */
+  private async squashProved(repo: string, head: string, base: string): Promise<boolean> {
+    return (await gitSquashMerged(repo, head, base)) === true && (await gitMergeChangesNothing(repo, head, base)) === true;
   }
 
   private restale() {
@@ -771,27 +918,56 @@ export class CodeController implements vscode.Disposable {
   /** Who works in a worktree, what it holds, and what is open there: see removalVerdict. */
   private async removalCheck(w: WorktreeView, info: RepoInfo, list: PorcelainWorktree[], real: string | undefined, admin: string | undefined) {
     const run = w.runId ? this.store.getRun(w.runId) : undefined;
-    const live = liveSessions(this.configDir());
-    // Sessions in it: those whose latest worktree-state record names it, and those started there.
-    const ids = new Set(this.scanner?.sessionsInWorktree((p) => p === w.path || (!!real && (p === real || realOr(p) === real))) ?? []);
-    for (const p of new Set([w.path, real].filter((x): x is string => !!x))) {
-      try {
-        for (const f of fs.readdirSync(path.join(this.config.projectsDir(), projectSlug(p)))) {
-          const id = sessionIdOfTranscript(f);
-          if (id) ids.add(id);
-        }
-      } catch {
-        /* no sessions started there */
-      }
-    }
+    // Sessions in it: those whose latest worktree-state record names it, those started there, and those working in it.
+    const ids = this.liveSessionsIn([w.path, real].filter((x): x is string => !!x));
     return removalVerdict({
       real,
       others: list.filter((x) => x.path !== w.path).map((x) => realOr(x.path)),
       run: run ? { name: run.name, status: run.status } : undefined,
-      liveSessions: [...ids].filter((id) => live.has(id)),
+      liveSessions: ids,
       submodules: await worktreeSubmodules(real, admin),
       workspaceFolders: this.config.workspaceFolders().map(realOr),
     });
+  }
+
+  /** Which of these sessions were started in a folder: their transcripts are in its project folder (one stat each, not a listing). */
+  private sessionsStartedIn(folder: string, ids: string[]): string[] {
+    const dir = path.join(this.config.projectsDir(), projectSlug(folder));
+    return ids.filter((id) => /^[0-9a-f-]{36}$/.test(id) && fs.existsSync(path.join(dir, `${id}.jsonl`)));
+  }
+
+  /** The open Claude Code sessions working in a worktree (the rule Remove refuses on; `exclusive` for the badges, see liveSessionsInWorktree). */
+  private liveSessionsIn(paths: string[], opts: { inner?: string[]; exclusive?: boolean; live?: Map<string, { cwd?: string }> } = {}): string[] {
+    const live = opts.live ?? liveSessionCwds(this.configDir(), liveSessions(this.configDir()));
+    return liveSessionsInWorktree({ paths, live, entered: (t) => this.scanner?.sessionsInWorktree(t) ?? [], startedIn: (p, ids) => this.sessionsStartedIn(p, ids), inner: opts.inner, exclusive: opts.exclusive });
+  }
+
+  /**
+   * Which worktree is in use: this window's (sorted first), the open sessions working in each, and
+   * its workflow run while that runs. Cheap (the session files, a folder listing per worktree):
+   * again every scan tick while the tab shows. True when anything changed.
+   */
+  private applyUse(): boolean {
+    const v = this.worktrees;
+    if (!v) return false;
+    const live = liveSessionCwds(this.configDir(), liveSessions(this.configDir()));
+    const titles = new Map(this.store.getSnapshot().sessions.map((s) => [s.sessionId, s.title]));
+    const folders = this.config.workspaceFolders();
+    const before = JSON.stringify(v.repos.map((r) => r.worktrees.map((w) => [w.id, w.thisWindow, w.liveSessions, w.activeRun])));
+    for (const repo of v.repos) {
+      const mine = new Set(folders.map((f) => worktreeContaining(repo.worktrees, f)).filter((w): w is WorktreeView => !!w));
+      for (const w of repo.worktrees) {
+        w.thisWindow = mine.has(w) || undefined;
+        const inner = repo.worktrees.filter((x) => x !== w && x.path.startsWith(w.path + path.sep)).map((x) => x.path);
+        const ids = w.prunable ? [] : this.liveSessionsIn([w.path], { inner, exclusive: true, live });
+        w.liveSessions = ids.length ? ids.slice(0, 20).map((id) => ({ sessionId: id, title: titles.get(id) ?? this.titleOf(id) })) : undefined;
+        const run = w.runId ? this.store.getRun(w.runId) : undefined;
+        w.activeRun = run && (run.status === 'running' || run.status === 'stalled') ? { runId: run.runId, name: run.name } : undefined;
+      }
+      // This window's worktree first (the order is otherwise git's: the main worktree, then the others).
+      repo.worktrees.sort((a, b) => Number(!!b.thisWindow) - Number(!!a.thisWindow));
+    }
+    return JSON.stringify(v.repos.map((r) => r.worktrees.map((w) => [w.id, w.thisWindow, w.liveSessions, w.activeRun]))) !== before;
   }
 
   private async removeWorktree(w: WorktreeView, info: RepoInfo, list: PorcelainWorktree[], deleteBranch: boolean) {
@@ -827,15 +1003,22 @@ export class CodeController implements vscode.Disposable {
     }
     const verdict = await this.removalCheck(w, info, list, real, admin);
     if (verdict.refuse) return refuse(verdict.refuse);
-    // "Also delete the branch": only when git still says it is merged into the default branch.
+    // "Also delete the branch": only when git still says it is merged into the default branch
+    // (git branch -d), or proves right now that its changes are there as a squash merge and that
+    // merging it would change nothing at all (git branch -D, never for a branch checked out in
+    // another worktree, the main one included).
     const repoView = this.worktrees?.repos.find((x) => x.repo === w.repo);
-    let branchToDelete: string | undefined;
-    if (deleteBranch && w.branch && w.head && repoView?.defaultBranch && w.branch !== repoView.defaultBranch && (await gitIsMerged(info.root, w.head, repoView.defaultBranch))) {
-      branchToDelete = w.branch;
+    const defaultBranch = repoView?.defaultBranch;
+    let branchToDelete: { name: string; squash: boolean } | undefined;
+    if (deleteBranch && w.branch && w.head && defaultBranch && w.branch !== defaultBranch) {
+      if (await gitIsMerged(info.root, w.head, defaultBranch)) branchToDelete = { name: w.branch, squash: false };
+      else if (!checkedOutElsewhere(list, w.path, w.branch) && (await this.squashProved(info.root, w.head, defaultBranch))) branchToDelete = { name: w.branch, squash: true };
     }
     const listed = (files: string[]) => `${files.slice(0, 15).join('\n')}${files.length > 15 ? `\n… and ${files.length - 15} more` : ''}`;
     const branchLine = branchToDelete
-      ? `\n\nThen the branch ${branchToDelete} is deleted with git branch -d (it is merged into ${repoView!.defaultBranch}).`
+      ? branchToDelete.squash
+        ? `\n\nThen the branch ${branchToDelete.name} is deleted: its changes are already in ${defaultBranch} as a squash merge; git branch -D will delete it (git branch -d refuses, since its own commits are not in ${defaultBranch}'s history). This is checked again right before.`
+        : `\n\nThen the branch ${branchToDelete.name} is deleted with git branch -d (it is merged into ${defaultBranch}).`
       : w.branch
         ? `\n\nThe branch ${w.branch} is kept.`
         : '';
@@ -905,9 +1088,24 @@ export class CodeController implements vscode.Disposable {
     const rm = await gitWorktreeRemove(info.root, w.path);
     const msgs: string[] = [];
     if (rm.code !== 0) msgs.push(`git worktree remove failed (${rm.stderr.split('\n')[0] || rm.code}); run git worktree prune in ${info.root}.`);
-    if (branchToDelete) {
-      const b = await gitDeleteMergedBranch(info.root, branchToDelete);
-      msgs.push(b.code === 0 ? `Deleted the branch ${branchToDelete}.` : `The branch ${branchToDelete} was kept: ${b.stderr.split('\n')[0] || 'git branch -d failed'}`);
+    if (branchToDelete && !branchToDelete.squash) {
+      const b = await gitDeleteMergedBranch(info.root, branchToDelete.name);
+      msgs.push(b.code === 0 ? `Deleted the branch ${branchToDelete.name}.` : `The branch ${branchToDelete.name} was kept: ${b.stderr.split('\n')[0] || 'git branch -d failed'}`);
+    } else if (branchToDelete && defaultBranch && w.head) {
+      // Proved again right before -D: its net change is still in the default branch (the slow part,
+      // first), then, as the very last step, the branch still points to the head that was checked
+      // and is not checked out anywhere.
+      const name = branchToDelete.name;
+      let stillProved = await this.squashProved(info.root, w.head, defaultBranch);
+      if (stillProved) {
+        const fresh = await listWorktrees(info.root);
+        stillProved = !('error' in fresh) && !checkedOutElsewhere(fresh, undefined, name) && (await gitBranchHead(info.root, name)) === w.head;
+      }
+      if (!stillProved) msgs.push(`The branch ${name} was kept: it changed, or its squash merge into ${defaultBranch} could not be proved again.`);
+      else {
+        const b = await gitDeleteSquashedBranch(info.root, name);
+        msgs.push(b.code === 0 ? `Deleted the squash-merged branch ${name}.` : `The branch ${name} was kept: ${b.stderr.split('\n')[0] || 'git branch -D failed'}`);
+      }
     }
     if (rm.code === 0) notify.info(`Workflow Lens: removed the worktree ${w.path}${missing ? '' : ' (its folder is in the trash)'}. ${msgs.join(' ')}`);
     else notify.error(`Workflow Lens: ${msgs.join(' ')}`);

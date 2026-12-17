@@ -1,12 +1,17 @@
-// A pull request's live status from the GitHub CLI (`gh pr view <url> --json …`): the call, the
-// parsing of its JSON, and the classification of its errors (gh missing, not logged in to the
-// host, rate-limited, not found). Tokens or auth details gh prints are never kept. No VS Code
-// dependency.
+// A pull request's live status from the GitHub CLI (`gh pr view <url> --json …`), and the merged
+// pull requests of a branch (`gh pr list --head <branch> --state merged`, a worktree's secondary
+// squash-merge signal): the calls, the parsing of their JSON, and the classification of their
+// errors (gh missing, not logged in to the host, rate-limited, not found), and the hosts gh may be
+// asked about at all. Tokens or auth details gh prints are never kept. No VS Code dependency.
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { PrErrorKind, PrState, PrStatus } from '../shared/code';
-import { PR_URL_RE, summarizeChecks } from '../shared/code';
+import { PR_URL_RE, parsePrUrl, summarizeChecks } from '../shared/code';
 import { quietEnv, run, type ExecResult } from './exec';
+import { isSafeBranch } from './gitOps';
 
-export const GH_FIELDS = 'number,title,state,isDraft,mergedAt,reviewDecision,statusCheckRollup,headRefName,baseRefName,url,updatedAt';
+export const GH_FIELDS = 'number,title,state,isDraft,mergedAt,reviewDecision,statusCheckRollup,headRefName,baseRefName,headRefOid,url,updatedAt';
 
 type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -39,6 +44,7 @@ export function parseGhPr(url: string, text: string, now = Date.now()): PrStatus
     checks: summarizeChecks(o.statusCheckRollup),
     head: str(o.headRefName),
     base: str(o.baseRefName),
+    headOid: typeof o.headRefOid === 'string' && /^[0-9a-f]{40,64}$/.test(o.headRefOid) ? o.headRefOid : undefined,
     updatedAt: time(o.updatedAt),
   };
 }
@@ -98,3 +104,94 @@ export function statusTtl(s: PrStatus): number {
 }
 
 export const isFresh = (s: PrStatus | undefined, now = Date.now()): boolean => !!s?.fetchedAt && now - s.fetchedAt < statusTtl(s) && now >= s.fetchedAt;
+
+/** A merged pull request of a branch, from `gh pr list --head <branch> --state merged`. */
+export interface MergedPr {
+  number: number;
+  url: string;
+  headOid: string;
+  base: string;
+}
+
+/** Parses `gh pr list --json number,url,headRefOid,baseRefName` output (entries that are not well-formed are dropped). */
+export function parseGhPrList(text: string): MergedPr[] | undefined {
+  let o: Json;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(o)) return undefined;
+  const out: MergedPr[] = [];
+  for (const x of o.slice(0, 50)) {
+    const p = parsePrUrl(x?.url);
+    if (!p || p.number !== x.number || typeof x.headRefOid !== 'string' || !/^[0-9a-f]{40,64}$/.test(x.headRefOid) || typeof x.baseRefName !== 'string') continue;
+    out.push({ number: p.number, url: p.url, headOid: x.headRefOid, base: x.baseRefName.slice(0, 250) });
+  }
+  return out;
+}
+
+/**
+ * The merged pull requests whose head branch has this name, in the repository of `cwd` (gh finds
+ * it from the git remotes). The branch must be a validated branch name.
+ */
+export async function fetchMergedPrsOfBranch(cwd: string, branch: string, opts: { timeoutMs?: number; gh?: string; exec?: typeof run } = {}): Promise<{ prs: MergedPr[] } | { error: { kind: PrErrorKind; message: string } }> {
+  if (!isSafeBranch(branch)) return { error: { kind: 'other', message: 'Not a branch name.' } };
+  const exec = opts.exec ?? run;
+  const r = await exec(opts.gh ?? 'gh', ['pr', 'list', '--head', branch, '--state', 'merged', '--json', 'number,url,headRefOid,baseRefName', '--limit', '20'], {
+    cwd,
+    timeoutMs: opts.timeoutMs ?? 20_000,
+    maxBuffer: 1024 * 1024,
+    env: quietEnv(),
+  });
+  if (r.code !== 0) return { error: classifyGhError(r, 'the repository\'s GitHub host') };
+  const prs = parseGhPrList(r.stdout);
+  return prs ? { prs } : { error: { kind: 'other', message: 'gh returned something that is not a list of pull requests.' } };
+}
+
+// ---------------------------------------------------------------- hosts gh may be asked about
+
+/** gh's hosts file: `$GH_CONFIG_DIR/hosts.yml`, else `$XDG_CONFIG_HOME/gh/`, `%AppData%\\GitHub CLI\\` on Windows, `~/.config/gh/`. */
+export function ghHostsFile(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), platform: string = process.platform): string {
+  if (env.GH_CONFIG_DIR) return path.join(env.GH_CONFIG_DIR, 'hosts.yml');
+  if (env.XDG_CONFIG_HOME) return path.join(env.XDG_CONFIG_HOME, 'gh', 'hosts.yml');
+  const appData = env.AppData ?? env.APPDATA;
+  if (platform === 'win32' && appData) return path.join(appData, 'GitHub CLI', 'hosts.yml');
+  return path.join(home, '.config', 'gh', 'hosts.yml');
+}
+
+const HOST_RE = /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/;
+
+/** The hosts in gh's hosts.yml (its top-level keys; nothing else of the file is read or kept). */
+export function parseGhHostsYml(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^["']?([A-Za-z0-9.:-]+)["']?:\s*$/.exec(line);
+    const h = m?.[1].toLowerCase();
+    if (h && HOST_RE.test(h)) out.push(h);
+  }
+  return out;
+}
+
+let hostsCache: { file: string; mtime: number; hosts: string[] } | undefined;
+
+/**
+ * The hosts whose pull requests may be looked up: github.com, GH_HOST, and the hosts gh is logged
+ * in to. A pull request URL in a transcript can name any host, and gh sends GH_ENTERPRISE_TOKEN
+ * (or GITHUB_ENTERPRISE_TOKEN) to every host that is not github.com, so others are never asked.
+ */
+export function ghHosts(env: NodeJS.ProcessEnv = process.env, file = ghHostsFile(env)): Set<string> {
+  const out = new Set(['github.com']);
+  const own = env.GH_HOST?.trim().toLowerCase();
+  if (own && HOST_RE.test(own)) out.add(own);
+  try {
+    const st = fs.statSync(file);
+    if (!hostsCache || hostsCache.file !== file || hostsCache.mtime !== st.mtimeMs) {
+      hostsCache = { file, mtime: st.mtimeMs, hosts: st.size > 1024 * 1024 ? [] : parseGhHostsYml(fs.readFileSync(file, 'utf8')) };
+    }
+    for (const h of hostsCache.hosts) out.add(h);
+  } catch {
+    /* gh has no hosts file yet */
+  }
+  return out;
+}

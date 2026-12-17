@@ -10,6 +10,7 @@ import { Markdown, ResultView } from '../markdown';
 import { post, type UiState } from '../vscode';
 import { AGENT_STATUS, AgentIcon, Empty, Icon, toolIcon } from './common';
 import { CostBadge, CostTable, costTitle, useShowCost } from './Cost';
+import { PrChips } from './PrChips';
 import { Requests } from './Requests';
 import { SkillChips, skillRefFor } from './Skills';
 
@@ -97,6 +98,7 @@ export function Inspector(props: {
             <CostBadge cost={d.cost} />
             {d.status === 'running' && d.lastActivity && <span>active {fmtAgo(now - d.lastActivity)}</span>}
             <SkillChips uses={d.skills} skills={props.skills} onSkill={props.onSkill} max={6} />
+            <PrChips urls={d.prs} max={6} label="Pull requests the agent created" />
           </div>
         </div>
         {canStop && sref && (

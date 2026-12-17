@@ -71,6 +71,8 @@ export interface LiveSessionView {
   inWorkspace?: boolean;
   /** Set by the host: the Claude Code extension can open this session's chat here. */
   canOpenInClaude?: boolean;
+  /** An open session working in a linked worktree (not the repository's main checkout): its folder, name, branch and Worktrees tab id. */
+  worktree?: { path: string; name: string; branch?: string; head?: string; id?: string };
 }
 
 export interface SessionsView {

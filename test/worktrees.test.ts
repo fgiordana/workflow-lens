@@ -6,8 +6,14 @@ import * as path from 'node:path';
 import { after, test } from 'node:test';
 import {
   checkLinkedWorktree,
+  checkedOutElsewhere,
+  cherryAllEquivalent,
+  gitBranchHead,
   gitDeleteMergedBranch,
+  gitDeleteSquashedBranch,
   gitIsMerged,
+  gitMergeChangesNothing,
+  gitSquashMerged,
   gitShow,
   gitWorktreeRemove,
   isSafeBranch,
@@ -298,4 +304,138 @@ test('git show: only commit hashes, in the given repository', async () => {
   assert.ok('error' in other && other.mismatch);
   const tree = g(r.busy, 'rev-parse', 'HEAD^{tree}').trim();
   assert.ok('error' in (await gitShow(r.busy, tree)), 'a tree is not a commit');
+});
+
+// ---------------------------------------------------------------- squash merges
+
+/** A repository with one worktree per case: merged, squash-merged, rebased (not merged), rebase-merged, diverged after a squash merge, unmerged. */
+function mergeRepo() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wl-sq-')));
+  made.push(root);
+  const main = path.join(root, 'repo');
+  fs.mkdirSync(main);
+  const file = (dir: string, name: string, text: string, msg: string) => {
+    fs.writeFileSync(path.join(dir, name), text);
+    g(dir, 'add', name);
+    g(dir, 'commit', '-q', '-m', msg);
+  };
+  g(main, 'init', '-q', '-b', 'main');
+  file(main, 'a.txt', 'a\n', 'first');
+  const wt = (name: string) => {
+    const dir = path.join(root, name);
+    g(main, 'worktree', 'add', '-q', '-b', name, dir);
+    return dir;
+  };
+  // merged: a merge commit on main.
+  const merged = wt('merged');
+  file(merged, 'm.txt', 'm\n', 'm');
+  g(main, 'merge', '-q', '--no-ff', '-m', 'Merge merged', 'merged');
+  // squash-merged: two commits, squashed into one on main.
+  const squashed = wt('squashed');
+  file(squashed, 's1.txt', 's1\n', 's1');
+  file(squashed, 's2.txt', 's2\n', 's2');
+  g(main, 'merge', '-q', '--squash', 'squashed');
+  g(main, 'commit', '-q', '-m', 'Squashed (#1)');
+  // main moves on in another file.
+  file(main, 'z.txt', 'z\n', 'unrelated');
+  // rebased onto the latest main, never merged.
+  const rebased = wt('rebased');
+  file(rebased, 'r.txt', 'r\n', 'r');
+  // rebase-merged: its one commit replayed on main (as a cherry-pick).
+  const replayed = wt('replayed');
+  file(replayed, 'p.txt', 'p\n', 'p');
+  file(main, 'y.txt', 'y\n', 'unrelated too');
+  g(main, 'cherry-pick', g(replayed, 'rev-parse', 'HEAD').trim());
+  // diverged: squash-merged, then more work on the branch.
+  const diverged = wt('diverged');
+  file(diverged, 'd.txt', 'd\n', 'd1');
+  g(main, 'merge', '-q', '--squash', 'diverged');
+  g(main, 'commit', '-q', '-m', 'Squashed d (#2)');
+  file(diverged, 'd2.txt', 'd2\n', 'd2');
+  // re-indented: squash-merged, then only a whitespace change (git cherry's patch ids ignore it).
+  const reindented = wt('reindented');
+  file(reindented, 'w.py', 'if x:\n        y = 1\n', 'w1');
+  g(main, 'merge', '-q', '--squash', 'reindented');
+  g(main, 'commit', '-q', '-m', 'Squashed w (#3)');
+  file(reindented, 'w.py', 'if x:\n    y = 1\n', 'w2');
+  // unmerged.
+  const unmerged = wt('unmerged');
+  file(unmerged, 'u.txt', 'u\n', 'u');
+  return { root, main, merged, squashed, rebased, replayed, diverged, reindented, unmerged };
+}
+
+test('squash-merge detection: merged, squash-merged, rebased, rebase-merged, diverged and unmerged branches', async () => {
+  const r = mergeRepo();
+  const res = await repoWorktrees(r.main);
+  assert.ok(!('error' in res));
+  const by = (p: string) => res.worktrees.find((w) => w.path === p)!;
+  const state = (p: string) => [by(p).merged, !!by(p).squashMerged, !!by(p).squashExact];
+  assert.deepEqual(state(r.merged), [true, false, false], 'in the history: merged, no squash check');
+  assert.deepEqual(state(r.squashed), [false, true, true], 'two commits squashed into one');
+  assert.deepEqual(state(r.rebased), [false, false, false], 'rebased onto main but never merged');
+  assert.deepEqual(state(r.replayed), [false, true, true], 'its one commit replayed on main');
+  assert.deepEqual(state(r.diverged), [false, false, false], 'new work after the squash merge');
+  assert.deepEqual(state(r.reindented), [false, true, false], 'equivalent patch ignoring whitespace, but merging it would change main: no git branch -D');
+  assert.deepEqual(state(r.unmerged), [false, false, false]);
+  assert.equal(res.worktrees[0].squashMerged, undefined, 'the main worktree is on the default branch');
+  // Directly, and with the edge cases.
+  const head = (dir: string) => g(dir, 'rev-parse', 'HEAD').trim();
+  assert.equal(await gitSquashMerged(r.main, head(r.squashed), 'main'), true);
+  assert.equal(await gitSquashMerged(r.main, head(r.unmerged), 'main'), false);
+  assert.equal(await gitSquashMerged(r.main, head(r.main), 'main'), false, 'no change since the merge base');
+  assert.equal(await gitSquashMerged(r.main, 'HEAD', 'main'), undefined, 'only full hashes');
+  assert.equal(await gitSquashMerged(r.main, head(r.squashed), '--all'), undefined, 'an option is not a branch');
+  assert.equal(await gitSquashMerged(r.main, 'f'.repeat(40), 'main'), undefined, 'an unknown commit');
+  // Byte for byte: merging it would change nothing.
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.squashed), 'main'), true);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.merged), 'main'), true);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.reindented), 'main'), false);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.unmerged), 'main'), false);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.squashed), '-main'), undefined);
+  assert.equal(await gitMergeChangesNothing(r.main, 'HEAD', 'main'), undefined);
+  // A tag named like the default branch (fetched from a remote, say) does not stand in for it.
+  g(r.main, 'tag', 'main', g(r.main, 'rev-list', '--max-parents=0', 'HEAD').trim());
+  assert.equal(await gitSquashMerged(r.main, head(r.squashed), 'main'), true);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.squashed), 'main'), true);
+  assert.equal(await gitMergeChangesNothing(r.main, head(r.unmerged), 'main'), false);
+});
+
+test('squash check: its temporary commit is the same object every time, and refs are untouched', async () => {
+  const r = mergeRepo();
+  const head = g(r.squashed, 'rev-parse', 'HEAD').trim();
+  const refs = g(r.main, 'for-each-ref');
+  assert.equal(await gitSquashMerged(r.main, head, 'main'), true);
+  const count = () => g(r.main, 'count-objects').trim();
+  const before = count();
+  assert.equal(await gitSquashMerged(r.main, head, 'main'), true);
+  assert.equal(await gitSquashMerged(r.main, head, 'main'), true);
+  assert.equal(count(), before, 'no new object on later checks');
+  assert.equal(g(r.main, 'for-each-ref'), refs, 'no branch, tag or other ref is created');
+});
+
+test('deleting a squash-merged branch: -d refuses it, -D deletes it; branch heads and checked-out branches', async () => {
+  const r = mergeRepo();
+  const head = g(r.squashed, 'rev-parse', 'HEAD').trim();
+  assert.equal(await gitBranchHead(r.main, 'squashed'), head);
+  assert.equal(await gitBranchHead(r.main, 'no-such-branch'), undefined);
+  assert.equal(await gitBranchHead(r.main, '--all'), undefined);
+  const list = parseWorktreePorcelain(g(r.main, 'worktree', 'list', '--porcelain'));
+  assert.ok(checkedOutElsewhere(list, undefined, 'squashed'));
+  assert.ok(!checkedOutElsewhere(list, r.squashed, 'squashed'), 'only in the worktree being removed');
+  assert.ok(checkedOutElsewhere(list, r.squashed, 'main'), 'the main worktree’s branch');
+  assert.equal((await gitWorktreeRemove(r.main, r.squashed)).code, 0);
+  assert.notEqual((await gitDeleteMergedBranch(r.main, 'squashed')).code, 0, 'git branch -d refuses a squash-merged branch');
+  assert.equal((await gitDeleteSquashedBranch(r.main, 'squashed')).code, 0);
+  assert.equal(await gitBranchHead(r.main, 'squashed'), undefined);
+  assert.notEqual((await gitDeleteSquashedBranch(r.main, '-f')).code, 0);
+  assert.notEqual((await gitDeleteSquashedBranch(r.main, 'main')).code, 0, 'git refuses the checked-out branch');
+});
+
+test('git cherry output: one equivalent commit, and nothing else', () => {
+  const h = 'a'.repeat(40);
+  assert.ok(cherryAllEquivalent(`- ${h}\n`));
+  assert.ok(!cherryAllEquivalent(`+ ${h}\n`));
+  assert.ok(!cherryAllEquivalent(`- ${h}\n- ${'b'.repeat(40)}\n`));
+  assert.ok(!cherryAllEquivalent(''));
+  assert.ok(!cherryAllEquivalent('- nothex'));
 });

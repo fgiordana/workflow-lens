@@ -636,3 +636,76 @@ body.vscode-high-contrast .spend-seg, body.vscode-high-contrast .budget-fill, bo
 .cmp-note { font-size: 11.5px; }
 .insp-banners { padding: 0 12px 6px; }
 .insp-banners .banner { margin-top: 6px; }
+
+/* Session filter (Workflows, Agents, Tasks lists) */
+.session-filter { padding: 0 12px 6px; }
+.filter-chip { gap: 4px; max-width: 100%; line-height: 20px; }
+.filter-chip .ellipsis { min-width: 0; }
+.filter-chip .codicon { font-size: 11px !important; }
+.session-filter-empty p { margin: 0 0 8px; line-height: 1.45; }
+.session-show { margin: 2px 0 8px; }
+
+/* Pull request chips (runs, sessions, agents) */
+.pr-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.pr-chip { gap: 3px; padding: 0 6px; line-height: 16px; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.pr-chip .codicon { font-size: 10px !important; }
+.pr-chip.tone-ok { background: color-mix(in srgb, var(--c-ok) 22%, transparent); color: var(--vscode-foreground); }
+.pr-chip.tone-merged { background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 24%, transparent); color: var(--vscode-foreground); }
+.pr-chip.tone-err { background: color-mix(in srgb, var(--c-err) 22%, transparent); color: var(--vscode-foreground); }
+.pr-chip.tone-muted { background: color-mix(in srgb, var(--c-muted) 20%, transparent); color: var(--vscode-foreground); }
+.pr-chip.tone-ok .codicon { color: var(--c-ok); }
+.pr-chip.tone-merged .codicon { color: var(--vscode-charts-purple, #b180d7); }
+.pr-chip.tone-err .codicon { color: var(--c-err); }
+.run-prs { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.lsess-table td .pr-chips { margin-left: 6px; }
+.lsess-table td .pr-chip .codicon { font-size: 10px !important; vertical-align: 0; }
+.chip.tone-merged-chip { background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 24%, transparent); color: var(--vscode-foreground); }
+.inline-btn { width: 20px; height: 20px; margin-left: 4px; vertical-align: middle; }
+.inline-btn .codicon { font-size: 12px !important; }
+
+/* Which worktree is in use (Worktrees tab, Sessions section, sidebar header). */
+.wt-use {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  vertical-align: middle;
+}
+.chip.tone-accent-chip {
+  gap: 3px;
+  background: transparent;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.chip.tone-ok-chip {
+  gap: 3px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip.tone-ok-chip .codicon {
+  color: var(--c-ok);
+}
+.chip.tone-accent-chip .codicon,
+.chip.tone-ok-chip .codicon,
+.chip.wt-chip .codicon {
+  font-size: 12px !important;
+}
+.chip.wt-chip {
+  gap: 3px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.window-worktree {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 6px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -1,5 +1,5 @@
 // Git worktrees of a repository: `git worktree list --porcelain` parsed, each worktree's state
-// (uncommitted changes, ahead/behind, last commit, merged into the default branch), the checks
+// (uncommitted changes, ahead/behind, last commit, merged or squash-merged into the default branch), the checks
 // that run before removing one, and `git show` for a commit. git runs with an argument list
 // (never a shell), a timeout, no prompts and no optional locks. No VS Code dependency.
 import * as crypto from 'node:crypto';
@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { WorktreeView } from '../shared/code';
 import { claudeWorktreeName, worktreeRunId } from '../shared/code';
-import { Limiter, run, type ExecResult } from './exec';
+import { Limiter, quietEnv, run, type ExecResult } from './exec';
 
 // ---------------------------------------------------------------- parsers
 
@@ -160,7 +160,15 @@ export async function worktreeState(w: PorcelainWorktree, repo: string, defaultB
   if (defaultBranch && w.head && branch && branch !== defaultBranch) {
     const m = await git(repo, ['merge-base', '--is-ancestor', w.head, defaultBranch]);
     if (m.code === 0) out.merged = true;
-    else if (m.code === 1) out.merged = false;
+    else if (m.code === 1) {
+      out.merged = false;
+      // Squash-merged (or its single commit cherry-picked or rebase-merged): not in the history, but its net change is.
+      if ((await gitSquashMerged(repo, w.head, defaultBranch)) === true) {
+        out.squashMerged = true;
+        // git cherry ignores whitespace: git branch -D is only offered when merging it would change nothing at all.
+        if ((await gitMergeChangesNothing(repo, w.head, defaultBranch)) === true) out.squashExact = true;
+      }
+    }
   }
   const idx = await git(w.path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
   if (idx.code === 0) {
@@ -361,13 +369,111 @@ export async function gitWorktreePrune(repo: string): Promise<ExecResult> {
   return git(repo, ['worktree', 'prune'], 60_000);
 }
 
-/** Deletes a merged branch (`git branch -d`, which refuses an unmerged one; never -D). */
+/** Deletes a merged branch (`git branch -d`, which refuses an unmerged one). */
 export async function gitDeleteMergedBranch(repo: string, branch: string): Promise<ExecResult> {
   if (!isSafeBranch(branch)) return { code: -1, stdout: '', stderr: 'Not a valid branch name.' };
   return git(repo, ['branch', '-d', branch]);
 }
 
+/**
+ * Force-deletes a squash-merged branch (`git branch -D`, since -d refuses a branch whose commits
+ * are not in the default branch's history). Only for a branch gitSquashMerged proved just before,
+ * whose head was checked to be the one proved (see the Code section's Remove).
+ */
+export async function gitDeleteSquashedBranch(repo: string, branch: string): Promise<ExecResult> {
+  if (!isSafeBranch(branch)) return { code: -1, stdout: '', stderr: 'Not a valid branch name.' };
+  return git(repo, ['branch', '-D', '--', branch]);
+}
+
+/** The commit a local branch points to, or undefined when there is no such branch. */
+export async function gitBranchHead(repo: string, branch: string): Promise<string | undefined> {
+  if (!isSafeBranch(branch)) return undefined;
+  const r = await git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`]);
+  const sha = r.stdout.trim();
+  return r.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
+}
+
+/**
+ * Identity and dates of the temporary commit of the squash check: fixed, so the same tree and
+ * parent always make the same object (repeated checks add nothing to the repository).
+ */
+const SQUASH_CHECK_ENV = {
+  GIT_AUTHOR_NAME: 'workflow-lens',
+  GIT_AUTHOR_EMAIL: 'workflow-lens@localhost',
+  GIT_COMMITTER_NAME: 'workflow-lens',
+  GIT_COMMITTER_EMAIL: 'workflow-lens@localhost',
+  GIT_AUTHOR_DATE: '@1000000000 +0000',
+  GIT_COMMITTER_DATE: '@1000000000 +0000',
+};
+
+/** `git cherry` output: one `- <sha>` line means the one commit has an equivalent patch upstream. */
+export function cherryAllEquivalent(text: string): boolean {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length === 1 && /^- [0-9a-f]{40,64}$/.test(lines[0]);
+}
+
+/**
+ * Whether a branch's net change is already in `base` as one commit (a squash merge, or its only
+ * commit cherry-picked or rebase-merged), though its commits are not in base's history: a
+ * temporary commit with the branch's tree on top of the merge base (`git commit-tree`, an
+ * unreferenced object that git's garbage collection removes; with a fixed identity and date, the
+ * same one every time), then `git cherry <base> <tmp>`, whose single `-` line says base has a
+ * commit with the same patch. False when the branch changes nothing since the merge base;
+ * undefined when git could not tell (no common history, an error).
+ */
+export async function gitSquashMerged(repo: string, head: string, base: string): Promise<boolean | undefined> {
+  if (!/^[0-9a-f]{40,64}$/.test(head) || !isSafeBranch(base)) return undefined;
+  const ref = await branchRef(repo, base);
+  if (!ref) return undefined;
+  const mbr = await git(repo, ['merge-base', ref, head]);
+  const mb = mbr.stdout.trim();
+  if (mbr.code !== 0 || !/^[0-9a-f]{40,64}$/.test(mb)) return undefined;
+  const trees = await git(repo, ['rev-parse', `${mb}^{tree}`, `${head}^{tree}`]);
+  const [mbTree, headTree] = trees.stdout.split('\n').map((s) => s.trim());
+  if (trees.code !== 0 || !mbTree || !headTree) return undefined;
+  if (mbTree === headTree) return false;
+  const ct = await run('git', ['commit-tree', '--no-gpg-sign', '-p', mb, '-m', 'workflow-lens squash-merge check', `${head}^{tree}`], { cwd: repo, timeoutMs: 15_000, env: quietEnv(SQUASH_CHECK_ENV) });
+  const tmp = ct.stdout.trim();
+  if (ct.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tmp)) return undefined;
+  const ch = await git(repo, ['cherry', ref, tmp], 30_000);
+  if (ch.code !== 0) return undefined;
+  return cherryAllEquivalent(ch.stdout);
+}
+
+/** The full name of a local branch, else of a remote-tracking one (`origin/main`): a tag of the same name never stands in for it. */
+async function branchRef(repo: string, branch: string): Promise<string | undefined> {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/${branch}`]) {
+    if ((await git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).code === 0) return ref;
+  }
+  return undefined;
+}
+
+/**
+ * Whether merging `head` into `base` would change nothing at all: `git merge-tree --write-tree`
+ * (git 2.38 or later; it writes only unreferenced objects) merges cleanly and gives base's own
+ * tree, so every change of the branch is already in base, byte for byte. Unlike git cherry, whose
+ * patch ids ignore whitespace, this tells a re-indented line apart. Required before git branch -D.
+ * False when the merge would change base or conflicts; undefined when git could not tell.
+ */
+export async function gitMergeChangesNothing(repo: string, head: string, base: string): Promise<boolean | undefined> {
+  if (!/^[0-9a-f]{40,64}$/.test(head) || !isSafeBranch(base)) return undefined;
+  const ref = await branchRef(repo, base);
+  if (!ref) return undefined;
+  const mt = await git(repo, ['merge-tree', '--write-tree', '--no-messages', ref, head], 30_000);
+  if (mt.code === 1) return false; // conflicts
+  const tree = mt.stdout.split('\n')[0]?.trim() ?? '';
+  if (mt.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) return undefined;
+  const bt = await git(repo, ['rev-parse', `${ref}^{tree}`]);
+  if (bt.code !== 0) return undefined;
+  return bt.stdout.trim() === tree;
+}
+
 export const SHA_RE = /^[0-9a-f]{7,64}$/;
+
+/** A branch is checked out in a listed worktree other than the one at `except` (the main worktree included). */
+export function checkedOutElsewhere(list: PorcelainWorktree[], except: string | undefined, branch: string): boolean {
+  return list.some((x) => x.path !== except && shortBranch(x.branch) === branch);
+}
 
 /** Two commit subjects are the same (spacing aside; a long one may have been cut in the transcript). */
 export function sameSubject(a: string, b: string): boolean {

@@ -326,6 +326,7 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
       case 'healthAction':
       case 'libraryAction':
       case 'diffRuns':
+      case 'killTask': // the real host lists the task's processes and asks first; the preview has none
         break;
       default: {
         const never: never = m;
