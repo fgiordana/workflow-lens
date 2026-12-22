@@ -3,7 +3,7 @@
 // in VS Code's diff editor.
 import type { RunView } from '../../shared/protocol';
 import { compareRuns, delta, fmtDelta, ratio, type AgentFigures, type PhaseFigures } from '../../shared/compare';
-import { fmtClock, fmtCount, fmtDuration, fmtTokens, fmtUsd } from '../../shared/format';
+import { fmtClock, fmtCount, fmtDuration, fmtTokens, fmtUsd, runLabel } from '../../shared/format';
 import { post } from '../vscode';
 import { AGENT_STATUS, Icon, StatusPill } from './common';
 import { useShowCost } from './Cost';
@@ -41,7 +41,7 @@ function Side({ run, tag, onRun }: { run: RunView; tag: string; onRun: (id: stri
           {run.name}
         </button>
         <div class="run-ids">
-          <StatusPill status={run.status} />
+          <StatusPill status={runLabel(run)} />
           <span class="mono muted">{run.runId}</span>
           {run.startedAt && <span class="muted">started {fmtClock(run.startedAt)}</span>}
         </div>

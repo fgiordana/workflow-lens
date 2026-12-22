@@ -276,6 +276,30 @@ test('host: Stop walks a request through queued → delivered → done, then the
   assert.equal(fx.tasks.find((t) => t.id === task.id)?.status, 'running');
 });
 
+test('host: Pause is a stop request (purpose pause), then the run shows saved progress; ?pause= previews each state', () => {
+  const { host, post } = harness();
+  const out = post({ type: 'action', runId: R.triage, action: 'pause' });
+  const states = out.filter((m): m is Extract<HostToWebview, { type: 'state' }> => m.type === 'state');
+  const req = host.requests().find((r) => r.runId === R.triage)!;
+  assert.equal(req.action, 'stop');
+  assert.equal(req.purpose, 'pause');
+  const last = states.at(-1)!.runs.find((r) => r.runId === R.triage)!;
+  assert.equal(last.status, 'stopped');
+  assert.equal(last.pausing, undefined);
+  assert.ok(last.pause && last.pause.calls.length > 0 && last.pause.calls.every((c) => c.outcome === 'waiting'));
+  const cancelled = post({ type: 'pauseOp', runId: R.triage, op: 'delete' }).at(-1) as Extract<HostToWebview, { type: 'state' }>;
+  assert.equal(cancelled.runs.find((r) => r.runId === R.triage)?.pause, undefined);
+  for (const q of ['stopping', 'waiting-chat', 'saving', 'saved', 'failed', 'completed']) {
+    const st = harness(`?pause=${q}`).post({ type: 'ready' }).find((m): m is Extract<HostToWebview, { type: 'state' }> => m.type === 'state')!;
+    const run = st.runs.find((r) => r.pause || r.pausing);
+    assert.ok(run, q);
+    if (['stopping', 'waiting-chat', 'saving'].includes(q)) assert.equal(run!.pausing?.state, q);
+    else assert.ok(run!.pause, q);
+    if (q === 'failed') assert.ok(run!.pause!.trees[0].error);
+    if (q === 'completed') assert.ok(run!.pause!.completed);
+  }
+});
+
 test('host: the query string picks the section, sub-tab and item (initial UI state)', () => {
   const ui = (q: string) => initialUiState(fx, new URLSearchParams(q));
   assert.equal(ui('').section, 'runs');

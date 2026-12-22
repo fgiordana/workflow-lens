@@ -3,7 +3,7 @@ import type { AgentStatus, AgentSummary, CostEstimate, RunStatus, RunView } from
 import { NESTED_KEY_PREFIX, totalTokens } from '../shared/protocol';
 import type { WorkflowStore } from '../data/store';
 import { sumCosts } from '../shared/pricing';
-import { fmtCost, fmtCostShort, fmtDuration, fmtTokens, plural } from '../shared/format';
+import { fmtCost, fmtCostShort, fmtDuration, fmtTokens, isPaused, plural, recentlyInterrupted } from '../shared/format';
 
 const RUN_ICON: Record<RunStatus, [string, string?]> = {
   running: ['sync~spin', 'charts.blue'],
@@ -44,6 +44,8 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
   constructor(
     private readonly store: WorkflowStore,
     private readonly showCost: () => boolean = () => true,
+    /** Adds a run's saved progress and a Pause in progress (PauseController.decorate). */
+    private readonly decorate: (r: RunView) => RunView = (r) => r,
   ) {}
 
   refresh() {
@@ -51,7 +53,7 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
   }
 
   getChildren(node?: Node): Node[] {
-    if (!node) return this.store.getSnapshot().runs.map((run) => ({ kind: 'run', run }));
+    if (!node) return this.store.getSnapshot().runs.map((run) => ({ kind: 'run', run: this.decorate(run) }));
     if (node.kind === 'run') {
       const phases = node.run.phases.map((p) => p.title).filter((t) => node.run.agents.some((a) => a.phase === t));
       const loose = node.run.agents.filter((a) => !a.phase || !phases.includes(a.phase));
@@ -72,13 +74,37 @@ export class RunsTree implements vscode.TreeDataProvider<Node> {
       const r = node.run;
       const item = new vscode.TreeItem(r.name, r.status === 'running' || r.status === 'stalled' ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
       item.id = `run:${r.runId}`;
-      item.iconPath = icon(RUN_ICON[r.status]);
+      const paused = isPaused(r);
+      const label = r.pausing ? 'pausing…' : paused ? 'paused' : r.status;
+      item.iconPath = r.pausing ? icon(['loading~spin', 'charts.blue']) : paused ? icon(['debug-pause', 'charts.yellow']) : icon(RUN_ICON[r.status]);
       const elapsed = r.startedAt ? fmtDuration((r.endedAt ?? now) - r.startedAt) : '';
-      item.description = [r.status, `${r.totals.agentsDone}/${r.totals.agentsTotal}`, elapsed, showCost ? fmtCostShort(r.totals.cost) : '', r.loading ? 'loading…' : ''].filter(Boolean).join(' · ');
-      const active = r.status === 'running' || r.status === 'stalled';
-      item.contextValue = active ? 'run:active' : 'run:inactive';
+      item.description = [label, `${r.totals.agentsDone}/${r.totals.agentsTotal}`, elapsed, showCost ? fmtCostShort(r.totals.cost) : '', r.loading ? 'loading…' : ''].filter(Boolean).join(' · ');
+      // A stalled run whose session is closed cannot be running: it is managed like a stopped one.
+      const active = (r.status === 'running' || r.status === 'stalled') && !r.ownerClosed;
+      // run:active | run:active:pausing (a Pause is stopping it) | run:pausing (stopped, the Pause is
+      // saving: no Resume, Restart or Save Progress yet) | run:inactive:paused (saved progress) |
+      // run:inactive:interrupted (recent agents to save) | run:inactive (also: saved progress Resume
+      // already used, with agents interrupted again since: Save Progress is offered)
+      const recent = recentlyInterrupted(r);
+      item.contextValue = r.pausing
+        ? active
+          ? 'run:active:pausing'
+          : 'run:pausing'
+        : active
+          ? 'run:active'
+          : paused || (r.pause && !r.pause.completed && !r.interrupted)
+            ? 'run:inactive:paused'
+            : recent || (r.interrupted && r.pause && !r.pause.completed)
+              ? 'run:inactive:interrupted'
+              : 'run:inactive';
       const md = new vscode.MarkdownString(undefined, true);
-      md.appendMarkdown(`**${escapeMd(r.name)}** — ${r.status}\n\n`);
+      md.appendMarkdown(`**${escapeMd(r.name)}** — ${label}\n\n`);
+      if (paused && r.pause) {
+        const files = r.pause.trees.reduce((n, t) => n + t.files, 0);
+        md.appendMarkdown(`Saved progress (pause #${r.pause.seq}): ${plural(r.pause.calls.length, 'interrupted agent')}, ${plural(files, 'changed file')}. On Resume, Claude Code continues each interrupted agent where it stopped.${r.pause.setAside ? ` ${plural(r.pause.setAside, 'file')} set aside.` : ''}\n\n`);
+      } else if (!active && r.interrupted && !r.pause) {
+        md.appendMarkdown(`${plural(r.interrupted, 'agent was', 'agents were')} interrupted: their edits are still in your files, unsaved${r.ownerClosed ? ' (the session that ran it is closed)' : ''}. Save Progress keeps them in a private snapshot.\n\n`);
+      }
       if (r.description) md.appendMarkdown(`${escapeMd(r.description)}\n\n`);
       md.appendMarkdown(`Run \`${r.runId}\` · agents ${r.totals.agentsDone}/${r.totals.agentsTotal} · ${r.totals.toolCalls} tool calls · ${fmtTokens(totalTokens(r.totals.tokens))} tokens (${fmtTokens(r.totals.tokens.output)} out)`);
       if (showCost) appendCostTable(md, r.totals.cost);

@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'preact';
 import type { AgentStatus, RunStatus, TaskStatus } from '../../shared/protocol';
+import type { RunLabel } from '../../shared/format';
 
 export const RUN_STATUS: Record<RunStatus, { label: string; icon: string; tone: string }> = {
   running: { label: 'Running', icon: 'sync~spin', tone: 'run' },
@@ -8,6 +9,13 @@ export const RUN_STATUS: Record<RunStatus, { label: string; icon: string; tone: 
   stopped: { label: 'Stopped', icon: 'debug-stop', tone: 'muted' },
   failed: { label: 'Failed', icon: 'error', tone: 'err' },
   unknown: { label: 'Inactive', icon: 'circle-slash', tone: 'muted' },
+};
+
+/** RUN_STATUS plus the labels of runLabel(): saved progress waiting for Resume, a Pause in progress. */
+export const RUN_LABEL: Record<RunLabel, { label: string; icon: string; tone: string }> = {
+  ...RUN_STATUS,
+  paused: { label: 'Paused', icon: 'debug-pause', tone: 'warn' },
+  pausing: { label: 'Pausing…', icon: 'loading~spin', tone: 'run' },
 };
 
 export const AGENT_STATUS: Record<AgentStatus, { label: string; icon: string; tone: string }> = {
@@ -55,8 +63,8 @@ export function Dot({ class: cls, title, decorative, style }: { class?: string; 
   return title && !decorative ? <span class={c} style={style} title={title} role="img" aria-label={title} /> : <span class={c} style={style} title={title} aria-hidden="true" />;
 }
 
-export function StatusPill({ status }: { status: RunStatus }) {
-  const s = RUN_STATUS[status];
+export function StatusPill({ status }: { status: RunLabel }) {
+  const s = RUN_LABEL[status];
   return (
     <span class={`pill tone-${s.tone}`}>
       <Icon name={s.icon} />

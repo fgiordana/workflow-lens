@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { AgentRef, DefRef, RunStatus, RunView, SkillRef, TaskRef } from '../shared/protocol';
 import { WorkflowStore, defaultProjectsDir, parseAgentRef, projectSlug, type StoreSnapshot } from '../data/store';
 import { RunNotifier, type RunNotice } from '../data/notify';
-import { fmtCostShort, fmtDuration } from '../shared/format';
+import { fmtCostShort, fmtDuration, runLabel } from '../shared/format';
 import { bridgeBadge } from '../shared/bridge';
 import { DEFAULT_PRICES, buildPriceTable, sumCosts } from '../shared/pricing';
 import { ControlClient } from './control';
@@ -25,6 +25,7 @@ import { registerCompareCommands } from './compare';
 import { LibraryModel, registerLibraryCommands, restartArgs } from './library';
 import { registerRemoteCommands } from './remote';
 import { registerKillCommands } from './kill';
+import { PauseController } from './pause';
 
 export function activate(ctx: vscode.ExtensionContext) {
   const cfg = () => vscode.workspace.getConfiguration('workflowLens');
@@ -64,7 +65,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     version: String(ctx.extension?.packageJSON?.version ?? '0.0.0'),
     memento: ctx.globalState,
   });
-  const tree = new RunsTree(store, showCost);
+  // Pause and saved progress (records, snapshots, Resume's checks): see ./pause.ts.
+  const pauses = new PauseController(store, control, {
+    configDir: () => path.dirname(projectsDir()),
+    projectsDir,
+    showRun: (runId) => showPanel({ section: 'runs', runId }),
+  });
+  ctx.subscriptions.push(pauses);
+  const tree = new RunsTree(store, showCost, (r) => pauses.decorate(r));
   const tasksTree = new TasksTree(store, showCost);
   const agentsTree = new AgentsTree(store, showCost);
   const view = vscode.window.createTreeView('workflowLens.runs', { treeDataProvider: tree, showCollapseAll: true });
@@ -125,6 +133,12 @@ export function activate(ctx: vscode.ExtensionContext) {
   store.on('change', onChange);
   // Request states and the bridge's health (settings files changed, install, update).
   ctx.subscriptions.push(control.onDidChange(() => updateStatusBar(store.getSnapshot())));
+  ctx.subscriptions.push(
+    pauses.onDidChange(() => {
+      tree.refresh();
+      updateStatusBar(store.getSnapshot());
+    }),
+  );
   ctx.subscriptions.push(windowWorktrees.onDidChange(() => updateStatusBar(store.getSnapshot())));
   store.start();
   onChange();
@@ -159,9 +173,11 @@ export function activate(ctx: vscode.ExtensionContext) {
     for (const r of runs.slice(0, 8)) {
       // Run names come from workflow scripts: text, never markdown (the tooltip enables one command link).
       md.appendMarkdown('- ');
-      md.appendText(`${r.name} — ${r.status} · ${r.totals.agentsDone}/${r.totals.agentsTotal}`);
+      md.appendText(`${r.name} — ${runLabel(pauses.decorate(r))} · ${r.totals.agentsDone}/${r.totals.agentsTotal}`);
       md.appendMarkdown('\n');
     }
+    const paused = pauses.pausedCount();
+    if (paused) md.appendMarkdown(`\n$(debug-pause) ${plural(paused, 'paused run')} with saved progress\n`);
     if (loose.length || tasks) md.appendMarkdown(`\n${plural(loose.length, 'agent')} and ${plural(tasks, 'background task')} running outside workflows\n`);
     if (showCost() && (active.length || loose.length)) {
       const cost = fmtCostShort(sumCosts([...active.map((r) => r.totals.cost), ...loose.map((a) => a.cost)]));
@@ -208,7 +224,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         p.then((c) => c === open && showPanel({ section: 'runs', runId: r.runId }));
       if (kind === 'completed') show(vscode.window.showInformationMessage(`Workflow "${r.name}" completed${took}.`, open));
       else if (kind === 'failed') show(vscode.window.showErrorMessage(`Workflow "${r.name}" failed${r.error ? `: ${r.error.split('\n')[0]}` : ''}.`, open));
-      else if (kind === 'stopped') show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
+      else if (kind === 'stopped' && !pauses.takeStoppedToast(r.runId)) show(vscode.window.showInformationMessage(`Workflow "${r.name}" stopped.`, open));
       else if (kind === 'stalled') show(vscode.window.showWarningMessage(`Workflow "${r.name}" has had no activity for ${cfg().get<number>('stallMinutes', 10)}+ minutes.`, open));
     }
   }
@@ -300,19 +316,37 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!run) return;
     // Restart passes the args of the run's last launch again (they are in the session transcript).
     const again = action === 'restart' ? restartArgs(store, run) : undefined;
-    if (action === 'stop' || action === 'restart') {
-      const msg =
-        action === 'stop'
-          ? `Stop workflow "${run.name}"? Running agents are interrupted; finished agents stay cached so it can be resumed later.`
-          : `Restart workflow "${run.name}" from scratch? Cached results are not reused.`;
-      const verb = action === 'stop' ? 'Stop' : again?.tooLarge ? 'Restart Without Args' : 'Restart';
-      const ok = await vscode.window.showWarningMessage(msg, { modal: true, ...(again ? { detail: again.note } : {}) }, verb);
+    // While a Pause saves the run's progress, Resume and Restart wait (they would race the save).
+    if ((action === 'resume' || action === 'restart') && pauses.isPausing(run.runId)) {
+      vscode.window.setStatusBarMessage(`Workflow Lens: saving the progress of "${run.name}"… ${action === 'resume' ? 'Resume' : 'Restart'} is available in a moment.`, 5000);
+      return;
+    }
+    if (action === 'stop') {
+      const instead = 'Pause Instead';
+      const ok = await vscode.window.showWarningMessage(
+        `Stop workflow "${run.name}"?`,
+        {
+          modal: true,
+          detail: "Running agents are interrupted; finished agents stay cached so it can be resumed later. The interrupted agents' edits stay in the working tree, unsaved. Pause stops it too, and first saves their edits in a private snapshot with a summary.",
+        },
+        'Stop',
+        instead,
+      );
+      if (!ok) return;
+      if (ok === instead) return pauses.pause(run);
+    } else if (action === 'restart') {
+      const msg = `Restart workflow "${run.name}" from scratch? Cached results are not reused.`;
+      const verb = again?.tooLarge ? 'Restart Without Args' : 'Restart';
+      const detail = [again?.note, pauses.restartNote(run.runId)].filter(Boolean).join('\n\n');
+      const ok = await vscode.window.showWarningMessage(msg, { modal: true, ...(detail ? { detail } : {}) }, verb);
       if (!ok) return;
     }
     if (!run.scriptPath && action !== 'stop') {
       void vscode.window.showWarningMessage(`Workflow Lens: the script for "${run.name}" was not found, so it cannot be ${action}ed.`);
       return;
     }
+    // Resume: the owner session, then saved progress (files put back or set aside; see PauseController.beforeResume).
+    if (action === 'resume' && !(await pauses.beforeResume(run))) return;
     await control.send(run, action, again?.args !== undefined ? { args: again.args } : {});
   };
 
@@ -371,6 +405,25 @@ export function activate(ctx: vscode.ExtensionContext) {
       control.installBridge({ update: !!arg && typeof arg === 'object' && (arg as { update?: unknown }).update === true }),
     ),
     vscode.commands.registerCommand('workflowLens.uninstallBridge', () => control.uninstallBridge()),
+    vscode.commands.registerCommand('workflowLens.pauseRun', async (arg?: Node | RunView) => {
+      const run = runOf(arg) ?? (await pickRun((r) => r.status === 'running' || r.status === 'stalled'));
+      if (run) await pauses.pause(run);
+    }),
+    vscode.commands.registerCommand('workflowLens.saveRunProgress', async (arg?: Node | RunView) => {
+      const run = runOf(arg) ?? (await pickRun((r) => !!r.interrupted));
+      if (run) await pauses.saveNow(run, { manual: true });
+    }),
+    vscode.commands.registerCommand('workflowLens.restoreSetAsideFiles', async (arg?: Node | RunView) => {
+      await pauses.restoreSetAsideFiles(runOf(arg)?.runId);
+    }),
+    vscode.commands.registerCommand('workflowLens.deleteRunProgress', async (arg?: Node | RunView) => {
+      const run = runOf(arg) ?? (await pickRun((r) => !!pauses.record(r.runId)));
+      if (run) await pauses.deleteProgress(run);
+    }),
+    vscode.commands.registerCommand('workflowLens.openRunProgressSummary', async (arg?: Node | RunView) => {
+      const run = runOf(arg) ?? (await pickRun((r) => !!pauses.record(r.runId)));
+      if (run) await pauses.openSummary(run.runId);
+    }),
     vscode.commands.registerCommand('workflowLens.stopRun', manage('stop')),
     vscode.commands.registerCommand('workflowLens.resumeRun', manage('resume')),
     vscode.commands.registerCommand('workflowLens.restartRun', manage('restart')),
@@ -399,6 +452,8 @@ export function activate(ctx: vscode.ExtensionContext) {
         const forStore = WorkflowStore.SETTINGS.some((k) => e.affectsConfiguration(`workflowLens.${k}`));
         if (!forStore || !store.setOptions(storeOpts())) onChange();
         if (e.affectsConfiguration('workflowLens.claudeProjectsDir')) {
+          pauses.rewatch();
+          pauses.reload();
           defs.reconfigure();
           skills.reconfigure();
         } else {

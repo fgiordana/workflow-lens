@@ -78,6 +78,7 @@ export function describeTool(name: string, input: Json, rel: (p: string) => stri
     case 'Read':
     case 'Write':
     case 'Edit':
+    case 'MultiEdit':
     case 'NotebookEdit':
       return `${name} ${rel(s(i.file_path) || s(i.notebook_path))}`;
     case 'Grep':
@@ -111,6 +112,59 @@ function promptLabel(text: string): { label: string; text: string } {
   return { label, text: text.slice(m[0].length) };
 }
 
+/** The tools that change files (their file_path / notebook_path is an edited file). */
+export const EDIT_TOOLS: ReadonlySet<string> = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+/** How many of an agent's latest tool calls are kept as its last steps (for a pause summary). */
+const MAX_STEPS = 8;
+const MAX_TODOS = 20;
+
+/** One tool call as a pause summary names it: the tool and its target (an absolute file path, or a command's or description's first line). */
+export interface AgentStep {
+  tool: string;
+  target?: string;
+  /** The target is a file path (absolute). */
+  file?: boolean;
+}
+
+/** The first `n` characters of the first line. */
+const firstLine = (s: string, n: number) => s.split('\n')[0].slice(0, n);
+
+/** What a tool call works on, for its step. */
+function stepOf(name: string, input: Json): AgentStep {
+  const i = input && typeof input === 'object' ? input : {};
+  const s = (v: unknown) => (typeof v === 'string' ? v : '');
+  const file = s(i.file_path) || s(i.notebook_path);
+  if (file) return { tool: name, target: file, file: true };
+  if (name === 'Bash') return { tool: name, target: firstLine(s(i.command) || s(i.description), 200) };
+  if (name === 'Grep' || name === 'Glob') return { tool: name, target: firstLine(s(i.pattern), 200) };
+  if (name === 'Agent' || name === 'Task') return { tool: name, target: firstLine(s(i.description), 200) };
+  return { tool: name };
+}
+
+/**
+ * The text a Workflow harness frame relays ("[Workflow harness — computed task] <preamble>:" then
+ * the relayed text with every line indented), without the preamble and the indent. Text that does
+ * not have that shape is returned as it is.
+ */
+export function framedText(text: string): string {
+  const lines = text.split('\n');
+  const first = lines.findIndex((l) => /^[ \t]+\S/.test(l));
+  if (first <= 0) return text;
+  const body = lines.slice(first);
+  if (body.some((l) => /^\S/.test(l))) return text;
+  const indent = Math.min(...body.filter((l) => l.trim()).map((l) => /^[ \t]*/.exec(l)![0].length));
+  return body
+    .map((l) => l.slice(indent))
+    .join('\n')
+    .trim();
+}
+
+/** The task an agent was given: the computed task of a workflow agent's prompt (framedText), else its prompt. */
+export function promptTask(parts: readonly PromptPart[]): string | undefined {
+  const p = parts.find((x) => x.label === 'Task') ?? parts.find((x) => x.label === 'Prompt') ?? parts[0];
+  return p && p.label !== 'Prompt' ? framedText(p.text) : p?.text;
+}
+
 export class AgentAccumulator {
   prompt: PromptPart[] = [];
   firstAt?: number;
@@ -142,6 +196,12 @@ export class AgentAccumulator {
   readonly skills = new SkillTracker();
   /** Pull requests its `gh pr create` calls printed (the PR chips). */
   readonly prs = new PrTracker();
+  /** The working folder of its first record that has one (a worktree for isolated agents). */
+  cwd?: string;
+  /** Its latest TodoWrite list. */
+  todos?: Array<{ status: string; text: string }>;
+  /** Its latest tool calls (at most MAX_STEPS), oldest first. */
+  steps: AgentStep[] = [];
 
   constructor(private readonly workspaceRoot?: string, prices?: PriceTable) {
     this.cost = new CostAccumulator(prices);
@@ -202,6 +262,7 @@ export class AgentAccumulator {
     }
     if (this.skills.ingest(e) && e.isMeta === true && typeof e.sourceToolUseID === 'string') this.skillLoaded(e.sourceToolUseID);
     if (e.type === 'fork-context-ref') this.forkCopy = true;
+    if (this.cwd === undefined && typeof e.cwd === 'string' && e.cwd.length <= 4096 && path.isAbsolute(e.cwd)) this.cwd = e.cwd;
     this.prs.ingest(e);
     const msg = e.message;
     if (e.type === 'user' && msg) this.onUser(msg, at);
@@ -314,6 +375,14 @@ export class AgentAccumulator {
         this.toolCalls++;
         this.lastAction = title;
         this.trackFiles(name, input, at);
+        this.steps.push(stepOf(name, input));
+        if (this.steps.length > MAX_STEPS) this.steps.shift();
+        if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+          this.todos = input.todos
+            .slice(0, MAX_TODOS)
+            .filter((t: Json) => t && typeof t === 'object')
+            .map((t: Json) => ({ status: typeof t.status === 'string' ? t.status.slice(0, 20) : 'pending', text: String(t.content ?? t.activeForm ?? '').slice(0, 300) }));
+        }
       }
     }
   }
@@ -324,7 +393,7 @@ export class AgentAccumulator {
     if (IMAGE_RE.test(p) && (name === 'Read' || name === 'Write')) {
       this.images.set(p, { path: p, display: this.rel(p), lastAt: at, op: name === 'Read' ? 'read' : 'write' });
     }
-    if (name === 'Write' || name === 'Edit' || name === 'NotebookEdit') {
+    if (EDIT_TOOLS.has(name)) {
       const f = this.files.get(p) ?? { path: p, display: this.rel(p), ops: [], count: 0 };
       const op = name === 'Write' ? 'write' : 'edit';
       if (!f.ops.includes(op)) f.ops.push(op);

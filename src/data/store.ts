@@ -55,7 +55,7 @@ import type {
 } from '../shared/protocol';
 import { addTokens, emptyTokens } from '../shared/protocol';
 import { DEFAULT_PRICES, emptyCost, sumCosts, type PriceTable } from '../shared/pricing';
-import { AgentAccumulator, type PendingTool } from './agent';
+import { AgentAccumulator, promptTask, type AgentStep, type PendingTool } from './agent';
 import { clipText, clipValue } from './clip';
 import type { AgentListing } from './definitions';
 import { skillUseViews, type SkillListing } from './skills';
@@ -83,6 +83,37 @@ export function parseAgentRef(x: unknown): AgentRef | undefined {
     return { scope: 'session', sessionId: o.sessionId, agentId: o.agentId };
   }
   return undefined;
+}
+
+/** A call a Pause saves: its latest attempt started and never ended. */
+export interface InterruptedCall {
+  key: string;
+  label: string;
+  phase: string;
+  /** The paused (latest) attempt. */
+  agentId: string;
+}
+
+/** One attempt of a workflow call, as a pause record needs it (see WorkflowStore.attemptDetail). */
+export interface AttemptDetail {
+  agentId: string;
+  transcript: string;
+  /** Its working folder (the first transcript record with one). */
+  cwd?: string;
+  /** Its own git worktree (isolation: 'worktree'), from its meta file. */
+  worktreePath?: string;
+  isolated: boolean;
+  /** Files it edited (Write / Edit / MultiEdit / NotebookEdit), absolute; failed edits too. */
+  files: string[];
+  steps: AgentStep[];
+  /** The tool call it was waiting on when it stopped. */
+  interrupted?: AgentStep;
+  todos?: Array<{ status: string; text: string }>;
+  lastText?: string;
+  toolCalls: number;
+  cost: number;
+  /** The task it was given (its prompt's computed task without the harness frame, see promptTask). */
+  task?: string;
 }
 
 /** Claude Code's config folder: $CLAUDE_CONFIG_DIR when set (absolute), else ~/.claude. */
@@ -249,6 +280,8 @@ interface RunRecord {
   journalBirth?: number;
   /** The journal read so far (calls, attempts, "launched" lines). */
   journalState: JournalState;
+  /** The position (journalState.seq) of the last "launched" or "started" entry read, -1 before any. */
+  lastLaunchSeq: number;
   /** journalState.calls */
   calls: Map<string, CallState>;
   agents: Map<string, AgentRecord>;
@@ -699,6 +732,7 @@ export class WorkflowStore extends EventEmitter {
       journal: new TrackedTail(journalPath(runDir)),
       journalMtime: 0,
       journalState,
+      lastLaunchSeq: -1,
       calls: journalState.calls,
       agents: new Map(),
       finalPath: finalStatePath(sessionDir, runId),
@@ -748,7 +782,10 @@ export class WorkflowStore extends EventEmitter {
         }
       }
       const entries = rec.journal.read(budget).entries as Json[];
-      for (const e of entries) rec.journalState.apply(e);
+      for (const e of entries) {
+        rec.journalState.apply(e);
+        if (e && (e.type === 'launched' || e.type === 'started')) rec.lastLaunchSeq = rec.journalState.seq - 1;
+      }
       if (entries.length) changed = true;
     }
     if (rec.journal.mtime !== rec.journalMtime) {
@@ -1069,6 +1106,10 @@ export class WorkflowStore extends EventEmitter {
       lm.starts[lm.current] ??
       (final && typeof final.startTime === 'number' ? final.startTime : allStarts.length ? Math.min(...allStarts) : rec.journalBirth);
     const taskId = this.sessions.get(rec.sessionId)?.tracker.workflowTaskOf(rec.runId);
+    // Agents a Resume runs again: started, never ended (any inactive status, so crashed runs count).
+    // A stalled run whose session is known to be closed cannot be running either: its agents died with it.
+    const ownerClosed = status === 'stalled' && !!this.live?.sessions.size && !this.isLive(rec.sessionId);
+    const interrupted = (status === 'running' || status === 'stalled') && !ownerClosed ? 0 : [...rec.calls.values()].filter((c) => lastOf(c.attempts)?.status === 'started').length;
     return {
       runId: rec.runId,
       name: rec.meta.name || (typeof rec.final?.workflowName === 'string' ? rec.final.workflowName : '') || rec.runId,
@@ -1091,6 +1132,8 @@ export class WorkflowStore extends EventEmitter {
       result: final ? final.result ?? undefined : undefined,
       error: final && typeof final.error === 'string' ? final.error : undefined,
       loading: this.runLoading(rec) || undefined,
+      ...(interrupted ? { interrupted } : {}),
+      ...(ownerClosed ? { ownerClosed: true } : {}),
       totals: {
         tokens,
         cost: sumCosts(all.map((a) => a.cost)),
@@ -1479,6 +1522,91 @@ export class WorkflowStore extends EventEmitter {
     if (!SESSION_ID_RE.test(sessionId) || !TASK_ID_RE.test(taskId)) return undefined;
     const t = this.sessions.get(sessionId)?.tracker.tasks.get(taskId);
     return t ? checkTaskOutputPath(t.outputPath, sessionId, taskId) : undefined;
+  }
+
+  // ------------------------------------------------------------ pause (saved progress)
+
+  /**
+   * The calls of a run whose latest attempt started and has no result or failure line (journal
+   * semantics; a "started" line repeated for the same agent id is one attempt): what a Pause saves.
+   */
+  interruptedCalls(runId: string): InterruptedCall[] {
+    const rec = this.runs.get(runId);
+    if (!rec) return [];
+    const out: InterruptedCall[] = [];
+    for (const c of rec.calls.values()) {
+      const latest = lastOf(c.attempts);
+      if (!latest || latest.status !== 'started' || !latest.agentId) continue;
+      const a = rec.agents.get(latest.agentId);
+      out.push({ key: c.key, label: c.label || a?.meta?.description || latest.agentId, phase: c.phase || a?.meta?.workflowPhase || '', agentId: latest.agentId });
+    }
+    return out;
+  }
+
+  /** What one attempt of a run's call did (its transcript and meta), for a pause record. Undefined when it is not tracked. */
+  attemptDetail(runId: string, agentId: string): AttemptDetail | undefined {
+    const rec = this.runs.get(runId);
+    const a = rec?.agents.get(agentId);
+    if (!rec || !a) return undefined;
+    const acc = a.acc;
+    const wt = typeof a.meta?.worktreePath === 'string' && path.isAbsolute(a.meta.worktreePath) ? a.meta.worktreePath : undefined;
+    const pending = acc.pendingTools()[0];
+    const pendingItem = pending ? acc.activity.find((x) => x.id === pending.id) : undefined;
+    return {
+      agentId,
+      transcript: a.file,
+      cwd: acc.cwd,
+      worktreePath: wt,
+      isolated: a.meta?.spawnedWithWorktree === true || !!wt,
+      files: acc.getFiles().map((f) => f.path),
+      steps: [...acc.steps],
+      interrupted: pending ? acc.steps.slice().reverse().find((st) => st.tool === pending.tool) ?? { tool: pending.tool, target: pendingItem?.title } : undefined,
+      todos: acc.todos,
+      lastText: acc.lastText ? clipText(acc.lastText, 4000) : undefined,
+      toolCalls: acc.toolCalls,
+      cost: acc.costEstimate.usd,
+      task: promptTask(acc.prompt),
+    };
+  }
+
+  /** The call's latest attempt returned a result (not a failure). */
+  callFinished(runId: string, key: string): boolean {
+    const latest = lastOf(this.runs.get(runId)?.calls.get(key)?.attempts ?? []);
+    return !!latest && latest.hasResult && latest.result !== null;
+  }
+
+  /** How many journal entries of the run were read: a pause records it (see launchedSince). Undefined when the run is not tracked. */
+  journalPosition(runId: string): number | undefined {
+    return this.runs.get(runId)?.journalState.seq;
+  }
+
+  /**
+   * A "launched" or "started" journal entry was read at or after `position` (journalPosition when a
+   * pause was saved): the run was launched again since. A resume names each agent it continues
+   * again; other lines written after a stop (results, failures) do not count.
+   */
+  launchedSince(runId: string, position: number): boolean {
+    const rec = this.runs.get(runId);
+    return !!rec && rec.lastLaunchSeq >= position;
+  }
+
+  /** Every file a run's agents edited (every attempt of every call), absolute, with the labels of the calls that edited it. */
+  runFileEditors(runId: string): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const rec = this.runs.get(runId);
+    if (!rec) return out;
+    for (const c of rec.calls.values()) {
+      const label = c.label || c.key.slice(0, 12);
+      for (const at of c.attempts) {
+        const acc = at.agentId ? rec.agents.get(at.agentId)?.acc : undefined;
+        for (const f of acc?.getFiles() ?? []) {
+          const list = out.get(f.path) ?? [];
+          if (!list.includes(label)) list.push(label);
+          out.set(f.path, list);
+        }
+      }
+    }
+    return out;
   }
 
   /** Paths for host commands. */

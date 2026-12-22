@@ -10,6 +10,7 @@ import * as layout from '../bridge/claude-layout.mjs';
 import { JsonlTail } from '../src/data/jsonl';
 import { createStore, loadAll, renderRuns, runStatusText } from '../scripts/wfview';
 import type { RunStatus, RunView } from '../src/shared/protocol';
+import type { PauseBody } from '../src/data/pauses';
 
 const SID = '9f9f9f9f-1111-4222-8333-444444444444';
 const NOW = Date.now();
@@ -166,4 +167,46 @@ test('npm run wf: the launcher bundles the viewer and prints the runs of a proje
   assert.deepEqual(filtered.stdout.split('\n').filter((l) => l.includes('wf_')).map((l) => l.split('  ')[1]), ['wf_kill01-bbb']);
   const none = spawnSync(process.execPath, [WF, '-p', path.join(env.base, 'elsewhere')], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: env.config }, timeout: 60_000 });
   assert.match(none.stdout, /^No workflow runs found for /);
+});
+
+test('wf: a run paused in Workflow Lens shows as paused until it is relaunched, as on the dashboard', () => {
+  const env = setup();
+  fixture(env);
+  const day = 86_400_000;
+  // saved a day after it stopped, when its journal had 2 entries ("launched", "started")
+  const project = layout.projectSlug(env.root);
+  const body = { v: 1, runId: 'wf_kill01-bbb', project, workflowName: 'abandoned', calls: [{ key: 'build', agentId: 'build000001' }], seq: 2, savedAt: iso(NOW - day), journalSeq: 2, snapshotsDeleted: false } as unknown as PauseBody;
+  const status = (b: PauseBody, runId = 'wf_kill01-bbb') => {
+    const store = createStore({ root: env.root, env: env.env, days: 36500, now: () => NOW });
+    loadAll(store);
+    return statusLine(renderRuns(store, { root: env.root, now: NOW, pauses: new Map([[runId, { body: b }]]) }), runId);
+  };
+  assert.match(status(body), /paused \(saved progress of 1 agent\(s\), pause #2; resume it from the VS Code dashboard\)/);
+  assert.doesNotMatch(status({ ...body, snapshotsDeleted: true }), /paused/, 'the snapshots deleted');
+  assert.doesNotMatch(status({ ...body, runId: 'wf_live01-ddd' }, 'wf_live01-ddd'), /paused/, 'a running run is never "paused"');
+  assert.doesNotMatch(status({ ...body, workflowName: 'working' }), /paused/, 'a newer run of its script started (wf_live01-ddd)');
+  // a line written after the pause (before the final file) that launches nothing: still paused
+  const rdir = layout.runDirOf(env.sessionDir, 'wf_kill01-bbb');
+  const j = layout.journalPath(rdir);
+  const final = (at: number) => {
+    const f = layout.finalStatePath(env.sessionDir, 'wf_kill01-bbb');
+    fs.writeFileSync(f, JSON.stringify({ runId: 'wf_kill01-bbb', workflowName: 'abandoned', status: 'killed', timestamp: iso(at) }));
+    touch(f, at);
+  };
+  fs.appendFileSync(j, JSON.stringify({ type: 'log', message: 'late' }) + '\n');
+  touch(j, NOW - 5_000_000);
+  final(NOW - 4_000_000);
+  assert.match(status(body), /paused/);
+  // resumed since: Claude Code continues the agent under its id (the journal names it again) and
+  // the run stops again: not paused, and still one attempt
+  fs.appendFileSync(j, JSON.stringify({ type: 'started', key: 'build', agentId: 'build000001', label: 'build', phase: 'Build' }) + '\n');
+  touch(j, NOW - 3_600_000);
+  touch(rdir, NOW - 3_600_000);
+  final(NOW - 3_000_000);
+  const line = status(body);
+  assert.doesNotMatch(line, /paused/);
+  assert.match(line, /stopped \(killed\)/);
+  const store = createStore({ root: env.root, env: env.env, days: 36500, now: () => NOW });
+  loadAll(store);
+  assert.doesNotMatch(renderRuns(store, { root: env.root, now: NOW, verbose: true, filter: 'wf_kill01-bbb' }), /attempts/);
 });

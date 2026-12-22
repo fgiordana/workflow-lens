@@ -249,6 +249,92 @@ export interface RunView {
   totals: { tokens: TokenUsage; cost: CostEstimate; toolCalls: number; agentsDone: number; agentsTotal: number };
   /** Pull request URLs its agents created (all attempts and nested agents). */
   prs?: string[];
+  /**
+   * Calls whose latest attempt started and never ended (journal semantics), while the run is not
+   * active: the agents Claude Code continues on Resume.
+   */
+  interrupted?: number;
+  /** Stalled because the session that runs it is known to be closed: it cannot be running (Stop is refused; Resume and Save Progress apply). */
+  ownerClosed?: boolean;
+  /** Saved progress from a Pause (set by the host from the run's pause record; see src/host/pause.ts). */
+  pause?: PauseView;
+  /** A Pause in progress (the host's in-memory state). */
+  pausing?: PauseProgress;
+}
+
+// ---------------------------------------------------------------- pause (saved progress)
+
+/** A Pause the host is carrying out: stopping the run, waiting for the chat fallback to be sent, or saving. */
+export interface PauseProgress {
+  state: 'stopping' | 'waiting-chat' | 'saving';
+  since: number;
+  note?: string;
+}
+
+/** One paused call of a pause record, as the dashboard shows it. */
+export interface PauseCallView {
+  key: string;
+  label: string;
+  phase: string;
+  /** Files it changed (relative to its tree), with a net change in the snapshot. */
+  files: string[];
+  /** Files it edited that show no net change. */
+  tried: string[];
+  /** Files it changed outside the repository (not saved). */
+  outside: string[];
+  toolCalls: number;
+  cost?: number;
+  /** "Bash: npm test" */
+  interrupted?: string;
+  lastSteps: string[];
+  todos: Array<{ status: string; text: string }>;
+  lastText?: string;
+  /** The paused attempt's agent id. */
+  attempt: string;
+  tree: string;
+  /** waiting: the run was not relaunched since the pause; continued: it was (running or stopped again); finished: the call returned a result since; new-run: a new run of the script started instead. */
+  outcome: 'waiting' | 'continued' | 'finished' | 'new-run';
+}
+
+export interface PauseTreeView {
+  id: string;
+  /** "main" checkout, or the worktree's folder name. */
+  label: string;
+  kind: 'checkout' | 'worktree';
+  root: string;
+  branch?: string;
+  base?: string;
+  snapshot?: string;
+  files: number;
+  added: number;
+  removed: number;
+  skipped: Array<{ path: string; reason: string }>;
+  /** Why there is no snapshot (fixed text). */
+  error?: string;
+  /** What to do about it, when Save Again can help (fixed text). */
+  fix?: string;
+}
+
+/** A run's saved progress (its pause record), for the dashboard, the tree and the status bar. */
+export interface PauseView {
+  seq: number;
+  savedAt: number;
+  stoppedAt?: number;
+  settled: boolean;
+  lateMs: number;
+  /** Whether the session that started the run is open (null: unknown). */
+  ownerOpen: boolean | null;
+  trees: PauseTreeView[];
+  calls: PauseCallView[];
+  unattributed: string[];
+  /** Files set aside (back to their committed version) at the pause and not restored yet: their content is only in the snapshot. */
+  setAside: number;
+  /** The first of them. */
+  setAsideList?: string[];
+  /** The run completed after the pause: the snapshots were deleted, the summary is kept until summaryUntil. */
+  completed?: { at: number; summaryUntil: number };
+  /** The record exists but cannot be used (unreadable, or changed outside Workflow Lens): why. */
+  unreadable?: string;
 }
 
 export interface ActivityItem {
@@ -324,6 +410,8 @@ export interface ControlRequestState {
   taskId?: string;
   /** run: the saved workflow's script. */
   scriptPath?: string;
+  /** A stop sent by Pause (host and webview only: never signed or written). Its acks raise no toast of their own. */
+  purpose?: 'pause';
 }
 
 /**
@@ -649,6 +737,10 @@ export interface RequestsView {
 
 // ---------------------------------------------------------------- messages
 
+/** What the Saved progress card can ask for. */
+export type PauseOp = 'save' | 'delete' | 'copySummary' | 'openSummary' | 'showChanges' | 'setAside' | 'restoreSetAside' | 'retry' | 'reopenSession' | 'copyResumeCommand' | 'cancelPause' | 'openAttemptTranscript';
+export const PAUSE_OPS: readonly PauseOp[] = ['save', 'delete', 'copySummary', 'openSummary', 'showChanges', 'setAside', 'restoreSetAside', 'retry', 'reopenSession', 'copyResumeCommand', 'cancelPause', 'openAttemptTranscript'];
+
 export type Section = 'runs' | 'tasks' | 'agents' | 'defs' | 'skills' | 'sessions' | 'spend' | 'health' | 'context' | 'code';
 
 export interface TaskRef {
@@ -735,7 +827,9 @@ export type WebviewToHost =
   | { type: 'loadTaskOutput'; sessionId: string; taskId: string; bytes: number | null }
   /** The agent whose API requests the Requests tab shows (null: none), and how many rows. */
   | { type: 'selectRequests'; ref: AgentRef | null; limit?: number }
-  | { type: 'action'; runId: string; action: ControlAction }
+  | { type: 'action'; runId: string; action: ControlAction | 'pause' }
+  /** Saved progress of a paused run (the host validates the op and re-resolves the run and its record). */
+  | { type: 'pauseOp'; runId: string; op: PauseOp; path?: string; key?: string }
   | { type: 'openFile'; path: string }
   | { type: 'openScript'; runId: string }
   | { type: 'openJournal'; runId: string }

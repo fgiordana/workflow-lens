@@ -23,6 +23,7 @@ import { MAX_ARGS_BYTES, safeName, safePath } from '../../bridge/lib.mjs';
 import { normalizeArgs, pathPresent, type SavedTarget } from './bridge';
 import { plainNotice } from '../shared/remote';
 import type { ControlClient } from './control';
+import { PauseController } from './pause';
 
 const RESCAN_MS = 5000;
 /** The args input box takes at most this much text (the args must also fit an args file: normalizeArgs). */
@@ -297,6 +298,12 @@ async function askArgs(title: string, value: string | undefined): Promise<string
 
 // ---------------------------------------------------------------- commands
 
+/** The Restart dialogs say when the run has saved progress from a Pause (Restart does not use it). */
+const restartNote = (runId: string) => {
+  const note = PauseController.instance?.restartNote(runId);
+  return note ? `\n\n${note}` : '';
+};
+
 export function registerLibraryCommands(ctx: vscode.ExtensionContext, lib: LibraryModel, store: WorkflowStore, control: ControlClient) {
   /** Run with args…: a saved workflow, or a run script (Restart of that run with these args). */
   const runScript = async (s: FoundScript & { name: string }) => {
@@ -311,7 +318,7 @@ export function registerLibraryCommands(ctx: vscode.ExtensionContext, lib: Libra
       const run = store.getRun(s.runId!) ?? runOfScript(s);
       const ok = await vscode.window.showWarningMessage(
         plainNotice(`Restart workflow "${s.name}" (run ${s.runId}) from scratch with these args?`),
-        { modal: true, detail: `Args: ${shown}\nScript: ${tilde(s.path)}\nCached results are not reused.` },
+        { modal: true, detail: `Args: ${shown}\nScript: ${tilde(s.path)}\nCached results are not reused.${restartNote(s.runId!)}` },
         'Restart',
       );
       if (ok === 'Restart') await control.send(run, 'restart', args ? { args } : {});
@@ -389,7 +396,7 @@ export function registerLibraryCommands(ctx: vscode.ExtensionContext, lib: Libra
         const run = runOfScript(s);
         const ok = await vscode.window.showWarningMessage(
           plainNotice(`Restart workflow "${s.name}" (run ${s.runId}) from scratch?`),
-          { modal: true, detail: `This run is not tracked by the dashboard (older than workflowLens.historyDays, or its session is not among the tracked ones), so its args are not known: it is launched without args. Use "Run with args…" to give them.` },
+          { modal: true, detail: `This run is not tracked by the dashboard (older than workflowLens.historyDays, or its session is not among the tracked ones), so its args are not known: it is launched without args. Use "Run with args…" to give them.${restartNote(s.runId!)}` },
           'Restart',
         );
         if (ok === 'Restart') await control.send(run, 'restart');

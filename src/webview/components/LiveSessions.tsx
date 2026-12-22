@@ -1,11 +1,11 @@
 import type { AgentRef, BackgroundTaskView, RunView, StandaloneAgentView, TaskRef } from '../../shared/protocol';
 import type { LiveSessionView, SessionState, SessionsView } from '../../shared/sessions';
 import { STATE_LABEL, resumeCommand, waitText } from '../../shared/sessions';
-import { fmtAgo, fmtCost, fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtAgo, fmtCost, fmtCount, fmtDuration, fmtTokens, runLabel } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import { post, type UiState } from '../vscode';
-import { AGENT_STATUS, Dot, Empty, Icon, RUN_STATUS, Stat, TaskPill } from './common';
+import { AGENT_STATUS, Dot, Empty, Icon, RUN_LABEL, Stat, TaskPill } from './common';
 import { useShowCost } from './Cost';
 import { PrChips } from './PrChips';
 import type { FilteredSection } from '../sessionFilter';
@@ -511,7 +511,7 @@ export function LiveSessionPanel(props: {
                 <button class="link" onClick={() => props.onRun(r.runId)}>
                   <Icon name="type-hierarchy" class="muted" /> {r.name}
                 </button>
-                <span class={`muted tone-${RUN_STATUS[r.status].tone}`}> · {RUN_STATUS[r.status].label}</span>
+                <span class={`muted tone-${RUN_LABEL[runLabel(r)].tone}`}> · {RUN_LABEL[runLabel(r)].label}</span>
               </li>
             ))}
             {agents.map((a) => (
