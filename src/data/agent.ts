@@ -167,6 +167,7 @@ export function promptTask(parts: readonly PromptPart[]): string | undefined {
 
 export class AgentAccumulator {
   prompt: PromptPart[] = [];
+  /** When the agent started: the latest timestamp of the prompt records before its first response (see ingest). */
   firstAt?: number;
   lastAt?: number;
   model?: string;
@@ -257,7 +258,13 @@ export class AgentAccumulator {
     if (!e || typeof e !== 'object') return;
     const at = typeof e.timestamp === 'string' ? Date.parse(e.timestamp) : undefined;
     if (at && isFinite(at)) {
-      if (this.firstAt === undefined || at < this.firstAt) this.firstAt = at;
+      // The prompt records before the agent's first response are written when it starts. Recent
+      // Claude Code also copies records of the launching session there (queued commands, the
+      // relayed user request) with their own, older timestamps: the start is the latest prompt
+      // record (request bookkeeping does not move it). A fork's first record is the copied parent
+      // message, stamped when it starts.
+      if (this.firstAt === undefined) this.firstAt = at;
+      else if (!this.sawAssistant && (e.type === 'user' || e.type === 'attachment') && at > this.firstAt) this.firstAt = at;
       if (this.lastAt === undefined || at > this.lastAt) this.lastAt = at;
     }
     if (this.skills.ingest(e) && e.isMeta === true && typeof e.sourceToolUseID === 'string') this.skillLoaded(e.sourceToolUseID);

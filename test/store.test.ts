@@ -315,6 +315,46 @@ test('WorkflowStore: Resume continues an interrupted agent under its agent id: a
   assert.equal(store.callFinished(runId, 'k2'), true);
 });
 
+test('AgentAccumulator: the start is the latest record before the first response, not a copied older one', () => {
+  const iso = (s: number) => new Date(Date.UTC(2026, 11, 21, 21, 0, s)).toISOString();
+  const H = 3600;
+  // a workflow agent on recent Claude Code: queued commands and the relayed user request copied
+  // from the launching session, with their own (older) timestamps, then the agent's task
+  const acc = new AgentAccumulator();
+  acc.ingest({ type: 'attachment', timestamp: iso(0), attachment: { type: 'queued_command', prompt: 'first request' } });
+  acc.ingest({ type: 'attachment', timestamp: iso(2 * H), attachment: { type: 'queued_command', prompt: 'yes' } });
+  acc.ingest({ type: 'user', timestamp: iso(2 * H), message: { role: 'user', content: '[Workflow harness — user request] yes' } });
+  acc.ingest({ type: 'user', timestamp: iso(2 * H + 140), message: { role: 'user', content: 'Do the task.' } });
+  acc.ingest({ type: 'attachment', timestamp: iso(2 * H + 140), attachment: { type: 'environment' } });
+  acc.ingest({ type: 'api-request', timestamp: iso(2 * H + 141), id: 'r1' });
+  acc.ingest({ type: 'assistant', timestamp: iso(2 * H + 143), message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'On it.' }] } });
+  acc.ingest({ type: 'user', timestamp: iso(2 * H + 150), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } });
+  acc.ingest({ type: 'assistant', timestamp: iso(2 * H + 250), message: { id: 'm2', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } });
+  assert.equal(acc.firstAt, Date.parse(iso(2 * H + 140)), 'the task, not the copied records');
+  assert.equal(acc.lastAt! - acc.firstAt!, 110_000, 'about two minutes, not two hours');
+
+  // a plain agent: its prompt
+  const plain = new AgentAccumulator();
+  plain.ingest({ type: 'user', timestamp: iso(10), message: { role: 'user', content: 'Task.' } });
+  plain.ingest({ type: 'assistant', timestamp: iso(14), message: { id: 'p1', role: 'assistant', content: [{ type: 'text', text: 'Ok.' }] } });
+  assert.equal(plain.firstAt, Date.parse(iso(10)));
+
+  // a fork: its first record is the copied parent message (stamped when it starts); later
+  // records never move the start
+  const fork = new AgentAccumulator();
+  fork.ingest({ type: 'fork-context-ref', agentId: 'f1' });
+  fork.ingest({ type: 'assistant', parentUuid: null, timestamp: iso(20), message: { id: 'parent', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Agent', input: {} }] } });
+  fork.ingest({ type: 'user', timestamp: iso(21), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'forked' }] } });
+  fork.ingest({ type: 'assistant', timestamp: iso(25), message: { id: 'f-own', role: 'assistant', content: [{ type: 'text', text: 'Fork task.' }] } });
+  assert.equal(fork.firstAt, Date.parse(iso(20)));
+
+  // no response yet: the latest prompt record so far
+  const waiting = new AgentAccumulator();
+  waiting.ingest({ type: 'attachment', timestamp: iso(0), attachment: { type: 'queued_command', prompt: 'old' } });
+  waiting.ingest({ type: 'user', timestamp: iso(H), message: { role: 'user', content: 'Task.' } });
+  assert.equal(waiting.firstAt, Date.parse(iso(H)));
+});
+
 test('AgentAccumulator: the task of a workflow agent without the harness frame', () => {
   const framed = [
     '[Workflow harness — computed task] The workflow script computed this agent\'s task at runtime; it is relayed verbatim. The computed task text follows:',
