@@ -1,7 +1,7 @@
 import type { AgentSummary, BridgeInfo, ControlRequestState, RunOutput, RunView, SkillDefinition, SkillRef, SkillUse } from '../../shared/protocol';
 import { NESTED_KEY_PREFIX, totalTokens } from '../../shared/protocol';
 import { bridgeBadge } from '../../shared/bridge';
-import { fmtClock, fmtCost, fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtClock, fmtCost, fmtCount, fmtDuration, fmtTokens, isPaused, runLabel } from '../../shared/format';
 import { sumCosts } from '../../shared/pricing';
 import { buttonProps } from '../a11y';
 import { onTablistKey } from '../hooks';
@@ -12,6 +12,7 @@ import { costTitle, useShowCost } from './Cost';
 import { PrChips } from './PrChips';
 import { SkillChips } from './Skills';
 import { RunWorktrees } from './WorktreeActions';
+import { PausingBanner, SavedProgress } from './SavedProgress';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
 
@@ -38,7 +39,9 @@ export function RunPanel(props: {
   const end = r.endedAt ?? (isActive(r) ? now : r.lastActivity ?? now);
   const elapsed = r.startedAt ? fmtDuration(end - r.startedAt) : '–';
   const tok = r.totals.tokens;
-  const running = r.agents.filter((a) => a.status === 'running').length;
+  const runningAgents = r.agents.filter((a) => a.status === 'running').length;
+  // Active and stoppable (a stalled run whose session is closed cannot be running: Resume and Save apply).
+  const running = isActive(r) && !r.ownerClosed;
   const reqs = props.requests.filter((q) => q.runId === r.runId && now - q.updatedAt < 120_000);
   const hasResult = !!r.hasResult || result !== undefined || !!r.error;
   const showCost = useShowCost();
@@ -48,7 +51,7 @@ export function RunPanel(props: {
       <header class="run-header">
         <div class="run-title-row">
           <h1>{r.name}</h1>
-          <StatusPill status={r.status} />
+          <StatusPill status={runLabel(r)} />
           {r.launches > 1 && <span class="chip" title="The run was relaunched (resumed) this many times">{fmtCount(r.launches)} launches</span>}
         </div>
         {r.description && <p class="run-desc">{r.description}</p>}
@@ -73,7 +76,7 @@ export function RunPanel(props: {
         </div>
         <div class="stats">
           <Stat label="Elapsed" value={elapsed} sub={r.endedAt ? 'final' : undefined} />
-          <Stat label="Agents" value={`${fmtCount(r.totals.agentsDone)}/${fmtCount(r.totals.agentsTotal)}`} sub={running ? `${fmtCount(running)} running` : undefined} />
+          <Stat label="Agents" value={`${fmtCount(r.totals.agentsDone)}/${fmtCount(r.totals.agentsTotal)}`} sub={runningAgents ? `${fmtCount(runningAgents)} running` : undefined} />
           <Stat label="Tool calls" value={fmtCount(r.totals.toolCalls)} />
           <Stat label="Output tokens" value={fmtTokens(tok.output)} sub={tok.thinking ? `${fmtTokens(tok.thinking)} thinking` : undefined} />
           <Stat label="Total tokens" value={fmtTokens(totalTokens(tok))} sub={`${fmtTokens(tok.cacheRead)} cached`} title="input + cache read + cache write + output" />
@@ -87,13 +90,31 @@ export function RunPanel(props: {
           )}
         </div>
         <div class="actions">
-          <button class="btn danger" disabled={!isActive(r)} onClick={() => post({ type: 'action', runId: r.runId, action: 'stop' })} title="Ask Claude to stop this workflow (TaskStop)">
+          <button
+            class={`btn ${running ? 'primary' : ''}`}
+            disabled={!running || !!r.pausing}
+            onClick={() => post({ type: 'action', runId: r.runId, action: 'pause' })}
+            title="Stop this workflow now and save what the running agents had done: a private git snapshot of the working tree and a summary (your files are not changed)"
+          >
+            <Icon name="debug-pause" /> Pause
+          </button>
+          <button
+            class="btn danger"
+            disabled={!running}
+            onClick={() => post({ type: 'action', runId: r.runId, action: 'stop' })}
+            title="Ask Claude to stop this workflow (TaskStop). The interrupted agents' edits stay in your files; Pause also saves them now"
+          >
             <Icon name="debug-stop" /> Stop
           </button>
-          <button class="btn primary" disabled={isActive(r) || !r.scriptPath} onClick={() => post({ type: 'action', runId: r.runId, action: 'resume' })} title="Relaunch reusing cached agent results">
+          <button
+            class={`btn ${running ? '' : 'primary'}`}
+            disabled={running || !r.scriptPath || !!r.pausing}
+            onClick={() => post({ type: 'action', runId: r.runId, action: 'resume' })}
+            title={r.pausing ? 'Saving progress…' : resumeTitle(r)}
+          >
             <Icon name="debug-continue" /> Resume
           </button>
-          <button class="btn" disabled={!r.scriptPath} onClick={() => post({ type: 'action', runId: r.runId, action: 'restart' })} title="Relaunch from scratch">
+          <button class="btn" disabled={!r.scriptPath || !!r.pausing} onClick={() => post({ type: 'action', runId: r.runId, action: 'restart' })} title={r.pausing ? 'Saving progress…' : 'Relaunch from scratch'}>
             <Icon name="debug-restart" /> Restart
           </button>
           <span class="sep" />
@@ -112,9 +133,14 @@ export function RunPanel(props: {
           <span class="grow" />
           <BridgeBadge bridge={props.bridge} />
         </div>
-        {reqs.map((q) => (
-          <RequestBanner req={q} />
-        ))}
+        <PausingBanner run={r} now={now} req={reqs.find((q) => q.purpose === 'pause')} />
+        {/* A Pause shows its own banner, with its stop request's state folded in. */}
+        {reqs
+          .filter((q) => !(q.purpose === 'pause' && r.pausing))
+          .map((q) => (
+            <RequestBanner req={q} />
+          ))}
+        <SavedProgress run={r} now={now} />
       </header>
 
       <nav class="tabs" role="tablist" aria-label="Run views" onKeyDown={onTablistKey}>
@@ -194,11 +220,18 @@ export function RequestBanner({ req }: { req: ControlRequestState }) {
   return (
     <div class={`banner tone-${tone}`}>
       <Icon name={icon} />
-      <strong>{REQ_ACTION[req.action] ?? req.action}</strong>
+      <strong>{req.purpose === 'pause' ? 'Pause' : (REQ_ACTION[req.action] ?? req.action)}</strong>
       <span>{REQ_TEXT[req.state]}</span>
       {req.note && <span class="muted">— {req.note}</span>}
     </div>
   );
+}
+
+/** The Resume button's tooltip: what Resume does with saved progress or interrupted agents. */
+function resumeTitle(r: RunView): string {
+  if (isPaused(r)) return 'Relaunch reusing cached agent results; Claude Code continues the paused agents where they stopped (files you reverted or set aside are checked first)';
+  if (r.interrupted) return 'Relaunch reusing cached agent results; Claude Code continues the interrupted agents where they stopped';
+  return 'Relaunch reusing cached agent results';
 }
 
 // ------------------------------------------------------------------ timeline

@@ -107,6 +107,12 @@
         "icon": "$(eye)"
       },
       {
+        "command": "workflowLens.pauseRun",
+        "title": "Pause Workflow",
+        "category": "Workflow Lens",
+        "icon": "$(debug-pause)"
+      },
+      {
         "command": "workflowLens.stopRun",
         "title": "Stop Workflow",
         "category": "Workflow Lens",
@@ -123,6 +129,30 @@
         "title": "Restart Workflow",
         "category": "Workflow Lens",
         "icon": "$(debug-restart)"
+      },
+      {
+        "command": "workflowLens.saveRunProgress",
+        "title": "Save Progress of Interrupted Agents",
+        "category": "Workflow Lens",
+        "icon": "$(save)"
+      },
+      {
+        "command": "workflowLens.restoreSetAsideFiles",
+        "title": "Restore Set-Aside Files",
+        "category": "Workflow Lens",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "workflowLens.deleteRunProgress",
+        "title": "Delete Saved Progress…",
+        "category": "Workflow Lens",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "workflowLens.openRunProgressSummary",
+        "title": "Open Saved Progress Summary",
+        "category": "Workflow Lens",
+        "icon": "$(note)"
       },
       {
         "command": "workflowLens.openScript",
@@ -518,7 +548,7 @@
       ],
       "view/item/context": [
         {
-          "command": "workflowLens.stopRun",
+          "command": "workflowLens.pauseRun",
           "when": "view == workflowLens.runs && viewItem =~ /run:active/",
           "group": "inline@1"
         },
@@ -553,19 +583,34 @@
           "group": "1_open@4"
         },
         {
+          "command": "workflowLens.pauseRun",
+          "when": "view == workflowLens.runs && viewItem =~ /run:active/",
+          "group": "2_manage@0"
+        },
+        {
           "command": "workflowLens.stopRun",
           "when": "view == workflowLens.runs && viewItem =~ /run:active/",
           "group": "2_manage@1"
         },
         {
           "command": "workflowLens.resumeRun",
-          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "when": "view == workflowLens.runs && viewItem =~ /run:inactive/",
           "group": "2_manage@2"
         },
         {
           "command": "workflowLens.restartRun",
-          "when": "view == workflowLens.runs && viewItem =~ /^run/",
+          "when": "view == workflowLens.runs && viewItem =~ /^run:(active|inactive)/",
           "group": "2_manage@3"
+        },
+        {
+          "command": "workflowLens.saveRunProgress",
+          "when": "view == workflowLens.runs && viewItem =~ /run:inactive:interrupted/",
+          "group": "2_manage@4"
+        },
+        {
+          "command": "workflowLens.deleteRunProgress",
+          "when": "view == workflowLens.runs && viewItem =~ /run:inactive:paused/",
+          "group": "2_manage@5"
         },
         {
           "command": "workflowLens.openTranscript",
@@ -708,6 +753,11 @@
           "group": "1_open@5"
         },
         {
+          "command": "workflowLens.openRunProgressSummary",
+          "when": "view == workflowLens.runs && viewItem =~ /run:inactive:paused/",
+          "group": "1_open@6"
+        },
+        {
           "command": "workflowLens.killTask",
           "when": "view == workflowLens.tasks && viewItem =~ /^task:[a-z]+:bash$/",
           "group": "2_manage@2"
@@ -754,6 +804,10 @@
           "when": "false"
         },
         {
+          "command": "workflowLens.pauseRun",
+          "when": "false"
+        },
+        {
           "command": "workflowLens.stopRun",
           "when": "false"
         },
@@ -763,6 +817,18 @@
         },
         {
           "command": "workflowLens.restartRun",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.saveRunProgress",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.deleteRunProgress",
+          "when": "false"
+        },
+        {
+          "command": "workflowLens.openRunProgressSummary",
           "when": "false"
         },
         {

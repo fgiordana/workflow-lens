@@ -78,6 +78,20 @@ test('Stop on a running background task goes through the request states', async 
   assert.deepEqual(h.errors, []);
 });
 
+test('Pause on a running run: the request, then the saved progress card', async () => {
+  await h.post({ type: 'select', section: 'runs', runId: R.triage });
+  await h.settle();
+  const pause = h.find('main button', /^\s*Pause\b/);
+  assert.ok(pause, 'no Pause button on the running run');
+  await h.click(pause!, 'runs › Pause');
+  await h.settle(60);
+  const text = h.text(h.app.querySelector('main')!);
+  assert.match(text, /Saved progress/);
+  assert.match(text, /Paused/);
+  assert.match(text, /waiting for Resume/);
+  assert.deepEqual(h.errors, []);
+});
+
 test('Compare and the Library render', async () => {
   await h.post({ type: 'compare', runIds: [R.triageDone, R.triageFailed] });
   assert.ok(h.text().includes('Duration'), 'the comparison is not shown');

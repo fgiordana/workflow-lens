@@ -463,12 +463,23 @@ export class BridgeClient {
     }
   }
 
-  /** Stop, resume or restart a run. `opts.args`: restart with these args (JSON text). */
-  async send(run: RunView, action: RunAction, opts: { args?: string } = {}): Promise<ControlRequestState> {
+  /** Open Claude Code sessions (null: cannot be known). */
+  liveSessions(): ReadonlySet<string> | null {
+    return this.deps.liveSessions();
+  }
+
+  /**
+   * Stop, resume or restart a run. `opts.args`: restart with these args (JSON text). `opts.purpose`
+   * 'pause': a stop sent by Pause (the request itself is the same; only its own toasts are left out,
+   * since the Pause reports the outcome).
+   */
+  async send(run: RunView, action: RunAction, opts: { args?: string; purpose?: 'pause' } = {}): Promise<ControlRequestState> {
     const projectsDir = this.deps.projectsDir();
+    const state = this.newState(action, String(run.name ?? ''), { runId: run.runId });
+    if (opts.purpose === 'pause' && action === 'stop') state.purpose = 'pause';
     // The raw name is only shown by VS Code; what reaches Claude (request, prompt) is sanitized.
     return this.dispatch({
-      state: this.newState(action, String(run.name ?? ''), { runId: run.runId }),
+      state,
       bad: () => checkRun(run, action, projectsDir) || (opts.args !== undefined && action !== 'restart' ? 'only Restart takes args' : ''),
       route: (inProject) => routeRequest(run, action, { folders: this.deps.folders(), live: this.deps.liveSessions(), inProject }),
       project: run.project,
@@ -639,6 +650,7 @@ export class BridgeClient {
     this.dropArgs(f.state.id);
     this.release(f.state.id);
     const what = `${verb(f.state.action)} "${f.state.workflowName}"`;
+    if (f.state.purpose === 'pause') return; // the Pause reports it (one toast)
     if (to === 'done') this.deps.notify('info', `${what} done${note ? ` — ${note}` : ''}`);
     else this.deps.notify('warn', `${what} failed${note ? ` — ${note}` : ''}`);
   }
@@ -704,7 +716,7 @@ export class BridgeClient {
   private finish(state: ControlRequestState, to: 'failed' | 'timeout', note: string): ControlRequestState {
     this.dropArgs(state.id);
     this.release(state.id);
-    if (this.advance(state, to, note)) this.deps.notify('warn', `${verb(state.action)} "${state.workflowName}": ${note}`);
+    if (this.advance(state, to, note) && state.purpose !== 'pause') this.deps.notify('warn', `${verb(state.action)} "${state.workflowName}": ${note}`);
     return state;
   }
 

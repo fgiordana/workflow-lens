@@ -11,6 +11,7 @@ import type { ContextTab, ContextView, SettingsGroup } from '../../src/shared/co
 import type { SpendRange } from '../../src/shared/spend';
 import { requestsFor } from './fixtureCore';
 import { sessionsView } from './fixtureSections';
+import { applyPausePreview, pauseViewOf } from './fixturePause';
 import type { PreviewFixture } from './fixture';
 
 /** The page's query string (URLSearchParams in the browser). */
@@ -154,6 +155,8 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
   // ?request=<state>: a Stop request of the first run in that state (the banner's look).
   const reqState = q.get('request') as ControlRequestState['state'] | null;
   if (reqState && runs[0]) requests.push({ id: 'preview-0', runId: runs[0].runId, action: 'stop', workflowName: runs[0].name, state: reqState, requestedAt: now() - 3_000, updatedAt: now() - 1_000 });
+  // ?pause=stopping|waiting-chat|saving|saved|failed|completed: a Pause in progress, or saved progress (the stopped run).
+  applyPausePreview(runs, q.get('pause'), now());
 
   const stateMsg = (): HostToWebview => ({
     type: 'state',
@@ -237,14 +240,39 @@ export function createPreviewHost(fx: PreviewFixture, q: Query, post: (m: HostTo
       case 'action': {
         const run = runs.find((r) => r.runId === m.runId);
         if (!run) break;
-        // Stop settles the run and its unfinished agents, as the store does. Resume and Restart start
-        // a new run in the real extension: here only the request is shown.
-        simulate(m.action, run.name, { runId: run.runId }, () => {
-          if (m.action !== 'stop') return;
+        // Stop (and Pause, which is a stop) settles the run and its unfinished agents, as the store
+        // does; Pause then "saves" (a fixture view). Resume and Restart start a new run in the real
+        // extension: here only the request is shown.
+        const pause = m.action === 'pause';
+        if (pause) run.pausing = { state: 'stopping', since: now() };
+        simulate(m.action === 'pause' ? 'stop' : m.action, run.name, { runId: run.runId, ...(pause ? { purpose: 'pause' as const } : {}) }, () => {
+          if (m.action !== 'stop' && !pause) return;
           const at = now();
           const agentsOf = run.agents.map((a) => (a.status === 'running' || a.status === 'queued' ? { ...a, status: 'stopped' as const, endedAt: a.startedAt ? at : undefined } : a));
           Object.assign(run, { status: 'stopped', endedAt: at, agents: agentsOf } satisfies Partial<RunView>);
+          if (!pause) return;
+          run.pausing = { state: 'saving', since: at };
+          schedule(() => {
+            Object.assign(run, { pausing: undefined, interrupted: 1, pause: pauseViewOf(run, now()) });
+            send(stateMsg());
+          }, opts.requestStepMs ?? 900);
         });
+        break;
+      }
+      case 'pauseOp': {
+        // Cancel (only while the stop waits in the chat, as in VS Code), Delete, Set Aside and Restore
+        // Set-Aside Files change what the card shows; the others open editors or dialogs in VS Code.
+        const run = runs.find((r) => r.runId === m.runId);
+        if (!run) break;
+        if (m.op === 'cancelPause' && run.pausing?.state === 'waiting-chat') run.pausing = undefined;
+        else if (m.op === 'delete') run.pause = undefined;
+        else if (m.op === 'setAside' && run.pause) {
+          // VS Code asks which files first; the preview sets aside every file of the paused agents.
+          const files = [...new Set(run.pause.calls.flatMap((c) => c.files))];
+          run.pause = { ...run.pause, setAside: files.length, setAsideList: files };
+        } else if (m.op === 'restoreSetAside' && run.pause?.setAside) run.pause = { ...run.pause, setAside: 0, setAsideList: undefined };
+        else break;
+        reply(stateMsg());
         break;
       }
       case 'stopTask': {

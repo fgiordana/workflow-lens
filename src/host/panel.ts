@@ -7,7 +7,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { sameRef, type AgentDetail, type AgentRef, type DefRef, type HostToWebview, type Section, type SkillRef, type TaskRef, type WebviewToHost } from '../shared/protocol';
+import { PAUSE_OPS, sameRef, type AgentDetail, type AgentRef, type DefRef, type HostToWebview, type Section, type SkillRef, type TaskRef, type WebviewToHost } from '../shared/protocol';
 import { RequestsReader, parseRequestLimit } from '../data/requests';
 import { RUN_ID_RE, SESSION_ID_RE, TASK_ID_RE, parseAgentRef, runStateView, type WorkflowStore } from '../data/store';
 import { OUTPUT_MAX_BYTES, parseOutputBytes, readOutputTail, readOutputWindow } from '../data/output';
@@ -24,6 +24,7 @@ import { parseLibraryAction } from '../shared/library';
 import { CodeController } from './code';
 import { WindowWorktrees } from './windowWorktree';
 import { WorktreeLens } from './worktreeLens';
+import { PauseController } from './pause';
 
 export interface PanelSelect {
   section?: Section;
@@ -120,6 +121,7 @@ export class DashboardPanel implements vscode.Disposable {
     this.disposables.push(control.onDidChange(() => this.scheduleState(0)));
     if (WindowWorktrees.instance) this.disposables.push(WindowWorktrees.instance.onDidChange(() => this.scheduleState(0)));
     if (WorktreeLens.instance) this.disposables.push(WorktreeLens.instance.onDidChange(() => this.scheduleState(0)));
+    if (PauseController.instance) this.disposables.push(PauseController.instance.onDidChange(() => this.scheduleState(0)));
     this.disposables.push(defs.onDidChange(() => this.sendDefinitions(false)));
     this.disposables.push(skills.onDidChange(() => this.sendSkills(false)));
     if (DashboardPanel.sessions) this.disposables.push(DashboardPanel.sessions.attach((msg) => this.ready && this.post(msg)));
@@ -203,7 +205,8 @@ export class DashboardPanel implements vscode.Disposable {
     this.post({
       type: 'state',
       // Without logs and results (most of the size): the selected run's come in runOutput.
-      runs: snap.runs.map(runStateView),
+      // With saved progress and a Pause in progress (PauseController.decorate).
+      runs: snap.runs.map((r) => runStateView(PauseController.instance?.decorate(r) ?? r)),
       // Without the Monitor event logs: the selected task's come in taskEvents.
       tasks: snap.tasks.map(({ eventLog: _log, ...t }) => t),
       agents: snap.agents,
@@ -514,10 +517,23 @@ export class DashboardPanel implements vscode.Disposable {
         break;
       }
       case 'action':
-        if (run && (m.action === 'stop' || m.action === 'resume' || m.action === 'restart')) {
+        if (run && (m.action === 'stop' || m.action === 'resume' || m.action === 'restart' || m.action === 'pause')) {
           void vscode.commands.executeCommand(`workflowLens.${m.action}Run`, { kind: 'run', run });
         }
         break;
+      case 'pauseOp': {
+        // Only a known op on a tracked run; the path and key are matched against the run's record by the controller.
+        const op = (m as { op?: unknown }).op;
+        const p = (m as { path?: unknown }).path;
+        const key = (m as { key?: unknown }).key;
+        if (run && typeof op === 'string' && (PAUSE_OPS as readonly string[]).includes(op)) {
+          void PauseController.instance?.op(run.runId, op as (typeof PAUSE_OPS)[number], {
+            ...(typeof p === 'string' && p.length <= 1024 ? { path: p } : {}),
+            ...(typeof key === 'string' && key.length <= 256 ? { key } : {}),
+          });
+        }
+        break;
+      }
       case 'openFile':
         if (typeof m.path === 'string' && this.canOpen(m.path)) void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(m.path));
         break;

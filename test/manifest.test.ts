@@ -125,9 +125,13 @@ test('package: tree item menus show for the context values the trees set (and ev
     for (const g of got) used.add(`${view}:${g}`);
   };
   // Workflows
-  const runOpen = ['showRun@inline@2', 'showRun@1_open@1', 'openScript@1_open@2', 'openJournal@1_open@3', 'revealRun@1_open@4', 'compareRuns@1_open@5', 'resumeRun@2_manage@2', 'restartRun@2_manage@3'];
-  expect('runs', 'run:active', [...runOpen, 'stopRun@inline@1', 'stopRun@2_manage@1']);
-  expect('runs', 'run:inactive', [...runOpen, 'resumeRun@inline@1']);
+  // run:active | run:inactive | run:inactive:paused (saved progress) | run:inactive:interrupted (agents to save)
+  const runOpen = ['showRun@inline@2', 'showRun@1_open@1', 'openScript@1_open@2', 'openJournal@1_open@3', 'revealRun@1_open@4', 'compareRuns@1_open@5', 'restartRun@2_manage@3'];
+  const inactive = [...runOpen, 'resumeRun@inline@1', 'resumeRun@2_manage@2'];
+  expect('runs', 'run:active', [...runOpen, 'pauseRun@inline@1', 'pauseRun@2_manage@0', 'stopRun@2_manage@1']);
+  expect('runs', 'run:inactive', inactive);
+  expect('runs', 'run:inactive:paused', [...inactive, 'deleteRunProgress@2_manage@5', 'openRunProgressSummary@1_open@6']);
+  expect('runs', 'run:inactive:interrupted', [...inactive, 'saveRunProgress@2_manage@4']);
   expect('runs', 'agent', ['openTranscript@inline@1', 'openTranscript@1_open@1']);
   expect('runs', 'phase', []);
   // Background tasks: task:<running|done>:<kind>; Kill process… only for shell commands

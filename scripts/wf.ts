@@ -15,6 +15,8 @@
 import * as path from 'node:path';
 import { parseArgs } from 'node:util';
 import { createStore, loadAll, projectsDirFor, renderRuns } from './wfview';
+import { readPauseRecords } from '../src/data/pauses';
+import { configDirFrom } from '../bridge/claude-layout.mjs';
 
 const USAGE = 'usage: npm run wf -- [--project <dir>] [--watch] [-v] [--all | --days <n>] [--stall <minutes>] [--no-color] [<filter>]\n';
 const args = (() => {
@@ -51,7 +53,15 @@ const num = (s: string | undefined) => (s !== undefined && isFinite(Number(s)) &
 const days = num(opt.days) ?? (opt.all || filter ? 36500 : 1);
 const store = createStore({ root, days, stallMinutes: num(opt.stall) });
 const color = !opt['no-color'] && !!process.stdout.isTTY && process.env.NO_COLOR === undefined;
-const render = () => renderRuns(store, { root, now: Date.now(), verbose: opt.verbose, color, filter });
+// Saved progress of runs paused in Workflow Lens (records that are not valid are ignored).
+const pauses = () => {
+  try {
+    return readPauseRecords(configDirFrom(process.env));
+  } catch {
+    return new Map();
+  }
+};
+const render = () => renderRuns(store, { root, now: Date.now(), verbose: opt.verbose, color, filter, pauses: pauses() });
 
 if (opt.watch) {
   const draw = () => process.stdout.write(`\x1b[2J\x1b[H${render()}\n\n${color ? '\x1b[2m' : ''}${projectsDirFor()} · refreshed ${new Date().toLocaleTimeString()} · Ctrl+C to quit${color ? '\x1b[0m' : ''}\n`);

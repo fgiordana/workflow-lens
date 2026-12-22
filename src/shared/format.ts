@@ -1,4 +1,4 @@
-import type { CostEstimate } from './protocol';
+import type { CostEstimate, RunStatus, RunView } from './protocol';
 
 export function fmtDuration(ms: number): string {
   if (!isFinite(ms) || ms < 0) return '';
@@ -75,3 +75,20 @@ export function fmtCount(n: number): string {
 
 /** A count and its noun: "1 file", "1,204 files" (`many` for irregular plurals). */
 export const plural = (n: number, noun: string, many = `${noun}s`) => `${fmtCount(n)} ${n === 1 ? noun : many}`;
+
+/** A run's status as the views show it: also "paused" (saved progress waiting for Resume) and "pausing" (a Pause in progress), which are not RunStatus values. */
+export type RunLabel = RunStatus | 'paused' | 'pausing';
+
+/** Interrupted agents of a run that stopped this recently are offered Save Progress. */
+export const RECENT_INTERRUPT_MS = 24 * 3600_000;
+export const recentlyInterrupted = (r: Pick<RunView, 'interrupted' | 'endedAt' | 'lastActivity'>, now = Date.now()) => !!r.interrupted && now - (r.endedAt ?? r.lastActivity ?? 0) < RECENT_INTERRUPT_MS;
+
+/** Saved progress waiting for Resume (the run was not relaunched since the pause), the run not active. */
+export function isPaused(r: Pick<RunView, 'status' | 'pause'>): boolean {
+  return r.status !== 'running' && r.status !== 'stalled' && !!r.pause && !r.pause.completed && !r.pause.unreadable && r.pause.calls.some((c) => c.outcome === 'waiting');
+}
+
+export function runLabel(r: Pick<RunView, 'status' | 'pause' | 'pausing'>): RunLabel {
+  if (r.pausing) return 'pausing';
+  return isPaused(r) ? 'paused' : r.status;
+}

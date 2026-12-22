@@ -1,22 +1,24 @@
 import type { RunView } from '../../shared/protocol';
-import { fmtCount, fmtDuration, fmtTokens } from '../../shared/format';
+import { fmtCount, fmtDuration, fmtTokens, isPaused, runLabel } from '../../shared/format';
 import { optionId } from '../a11y';
 import { useListbox } from '../hooks';
 import { inSession, type SessionFilterInfo } from '../sessionFilter';
 import type { UiState } from '../vscode';
-import { Dot, RUN_STATUS } from './common';
+import { Dot, RUN_LABEL } from './common';
 import { CostBadge } from './Cost';
 import { SessionFilterChip, SessionFilterEmpty } from './SessionFilter';
 import { ListControls } from './Sidebar';
 
 const isActive = (r: RunView) => r.status === 'running' || r.status === 'stalled';
+/** The Active filter also lists paused runs (saved progress waiting for Resume) and Pauses in progress. */
+const isCurrent = (r: RunView) => isActive(r) || isPaused(r) || !!r.pausing;
 
 export function filterRuns(runs: RunView[], ui: UiState) {
   const q = ui.search.trim().toLowerCase();
   return runs.filter(
     (r) =>
       inSession(ui.sessionFilter, r.sessionId) &&
-      (ui.filter === 'all' || (ui.filter === 'active' ? isActive(r) : !isActive(r))) &&
+      (ui.filter === 'all' || (ui.filter === 'active' ? isCurrent(r) : !isCurrent(r))) &&
       (!q || r.name.toLowerCase().includes(q) || r.runId.includes(q) || (r.description ?? '').toLowerCase().includes(q)),
   );
 }
@@ -36,7 +38,7 @@ export function RunList(props: {
   const { ui, now } = props;
   const runs = props.runs.filter((r) => inSession(ui.sessionFilter, r.sessionId));
   const shown = filterRuns(runs, ui);
-  const counts = { active: runs.filter(isActive).length, finished: runs.filter((r) => !isActive(r)).length, all: runs.length };
+  const counts = { active: runs.filter(isCurrent).length, finished: runs.filter((r) => !isCurrent(r)).length, all: runs.length };
   const clear = () => props.onUi({ sessionFilter: null });
   const listbox = useListbox({
     prefix: 'run',
@@ -77,7 +79,7 @@ export function RunList(props: {
 }
 
 function RunCard({ run: r, now, selected, onClick, tag, hint }: { run: RunView; now: number; selected: boolean; onClick: (e: MouseEvent) => void; tag?: 'A' | 'B'; hint?: boolean }) {
-  const s = RUN_STATUS[r.status];
+  const s = RUN_LABEL[runLabel(r)];
   const elapsed = r.startedAt ? fmtDuration((r.endedAt ?? (isActive(r) ? now : r.lastActivity ?? now)) - r.startedAt) : '';
   const total = Math.max(1, r.totals.agentsTotal);
   const seg = (st: string[]) => r.agents.filter((a) => st.includes(a.status)).length / total;

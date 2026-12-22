@@ -120,9 +120,14 @@ export class ControlClient implements vscode.Disposable {
     return this.core.bridgeInfo();
   }
 
-  /** `opts.args`: Restart with these args (JSON text). */
-  async send(run: RunView, action: RunAction, opts?: { args?: string }): Promise<void> {
-    await this.core.send(run, action, opts);
+  /** `opts.args`: Restart with these args (JSON text). `opts.purpose`: a stop sent by Pause. Returns the request's state (it keeps changing). */
+  async send(run: RunView, action: RunAction, opts?: { args?: string; purpose?: 'pause' }): Promise<ControlRequestState> {
+    return this.core.send(run, action, opts);
+  }
+
+  /** Open Claude Code sessions (null: cannot be known). */
+  liveSessions(): ReadonlySet<string> | null {
+    return this.core.liveSessions();
   }
 
   /** Asks the session that started a background task or agent to stop it (TaskStop). */

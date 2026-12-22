@@ -6,6 +6,7 @@ import { configDirFrom, projectSlug, projectsDirOf } from '../bridge/claude-layo
 import { WorkflowStore } from '../src/data/store';
 import { fmtCostShort, fmtDuration } from '../src/shared/format';
 import type { AgentStatus, AgentSummary, RunStatus, RunView } from '../src/shared/protocol';
+import { runSince, type PauseBody } from '../src/data/pauses';
 
 export interface WfStoreOptions {
   /** The project folder (its Claude project is <configDir>/projects/<projectSlug(root)>). */
@@ -51,6 +52,15 @@ export interface RenderOptions {
   /** Only runs whose name or id contains this. */
   filter?: string;
   showCost?: boolean;
+  /** Pause records by run id (readPauseRecords): a run with saved progress waiting for Resume shows as paused. */
+  pauses?: ReadonlyMap<string, { body: PauseBody } | { error: string }>;
+}
+
+/** A run with saved progress (a Pause in Workflow Lens) waiting for Resume, as the dashboard decides it: not relaunched since, and no newer run of its script (see runSince). */
+export function pausedRun(store: WorkflowStore, r: RunView, rec: { body: PauseBody } | { error: string } | undefined): PauseBody | undefined {
+  if (!rec || !('body' in rec) || rec.body.snapshotsDeleted || !rec.body.calls.length || r.status === 'running' || r.status === 'stalled') return undefined;
+  const since = runSince(store, rec.body);
+  return since.relaunched || since.newRunAfter ? undefined : rec.body;
 }
 
 type Paint = (s: string) => string;
@@ -118,7 +128,9 @@ export function renderRuns(store: WorkflowStore, o: RenderOptions): string {
       o.showCost === false ? '' : fmtCostShort(r.totals.cost),
       r.loading ? 'loading…' : '',
     ].filter(Boolean);
-    out.push('', `${c.bold(r.name)}  ${c.dim(r.runId)}  ${runStatusText(r, o.now, c)}${c.dim(facts.map((f) => `  · ${f}`).join(''))}`);
+    const paused = pausedRun(store, r, o.pauses?.get(r.runId));
+    const status = paused ? c.yellow(`paused (saved progress of ${paused.calls.length} agent(s), pause #${paused.seq}; resume it from the VS Code dashboard)`) : runStatusText(r, o.now, c);
+    out.push('', `${c.bold(r.name)}  ${c.dim(r.runId)}  ${status}${c.dim(facts.map((f) => `  · ${f}`).join(''))}`);
     // Agents grouped by phase, in the script's phase order (as in the dashboard's timeline).
     const order = new Map(r.phases.map((p, i) => [p.title, i]));
     const byPhase = new Map<string, AgentSummary[]>();
